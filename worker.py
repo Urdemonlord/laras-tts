@@ -11,6 +11,7 @@ Referensi otomatis dipotong ke 15 detik — >15 s membuat model berhenti dini.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -28,11 +29,27 @@ CFG = os.environ.get(
 )
 OUT = os.environ.get("WORKER_OUT", "data/out")
 USE_ASR = os.environ.get("USE_ASR", "1") == "1"
+
+
+def env_float(nama, bawaan):
+    """Baca env float; nilai rusak atau nan/inf jatuh ke bawaan.
+
+    Tanpa penjaga ini ASR_ACCEPT=abc membuat worker crash saat import,
+    dan ASR_ACCEPT=nan mematikan berhenti awal diam-diam karena semua
+    perbandingan WER dengan nan bernilai False.
+    """
+    try:
+        nilai = float(os.environ.get(nama, str(bawaan)))
+    except ValueError:
+        return bawaan
+    return nilai if math.isfinite(nilai) else bawaan
+
+
 # Ambang WER berhenti awal, sama dengan backend native. Negatif = selalu
 # buat semua take.
-ASR_ACCEPT = float(os.environ.get("ASR_ACCEPT", "0.15"))
-EOS = float(os.environ.get("EOS", "-3.0"))
-REF_MAX_S = float(os.environ.get("REF_MAX_S", "15"))
+ASR_ACCEPT = env_float("ASR_ACCEPT", 0.15)
+EOS = env_float("EOS", -3.0)
+REF_MAX_S = env_float("REF_MAX_S", 15.0)
 SR_OUT = 24000
 GAP_S = 0.12
 

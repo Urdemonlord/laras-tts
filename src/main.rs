@@ -228,6 +228,9 @@ struct AppState {
     chunk_retry: u32,
     /// Apakah backend menilai take dengan ASR (WER).
     asr_aktif: bool,
+    /// Ambang WER berhenti awal (ASR_ACCEPT). Ikut kunci cache: hasil dari
+    /// ambang lain tidak boleh dipakai lagi seolah ambang ini yang jalan.
+    asr_accept: f32,
     /// Di bawah jumlah kata ini, teks tidak dipecah (CHUNK_MIN_WORDS).
     chunk_min_words: usize,
     /// Target loudness LUFS; 0 = jangan dinormalkan (LOUDNESS).
@@ -474,6 +477,21 @@ fn hash_key(s: &str) -> String {
     hex::encode(&h.finalize()[..12])
 }
 
+/// Kunci cache hasil sintesis. Konfigurasi ASR ikut dihitung: take yang
+/// dipilih tanpa ASR, atau dengan ambang berhenti awal lain, bukan hasil
+/// yang sama. Tanpa ASR ambangnya tidak berpengaruh, jadi tidak dihitung
+/// supaya cache lama tetap kepakai.
+fn kunci_cache(text: &str, ref_wav: &str, takes: u32, asr_aktif: bool, asr_accept: f32) -> String {
+    if asr_aktif {
+        hash_key(&format!(
+            "{text}|{ref_wav}|{takes}|asr|{}",
+            asr_accept.to_bits()
+        ))
+    } else {
+        hash_key(&format!("{text}|{ref_wav}|{takes}"))
+    }
+}
+
 fn wav_response(bytes: Vec<u8>, cached: bool, s: Option<&Synth>) -> Response {
     let mut b = Response::builder()
         .status(StatusCode::OK)
@@ -645,7 +663,7 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
         st.chunk_retry,
         st.asr_aktif,
     );
-    let key = hash_key(&format!("{text}|{ref_wav}|{takes}"));
+    let key = kunci_cache(&text, &ref_wav, takes, st.asr_aktif, st.asr_accept);
     let cached_path = st.cache_dir.join(format!("{key}.wav"));
 
     if let Ok(bytes) = std::fs::read(&cached_path) {
@@ -847,7 +865,7 @@ async fn tts_stream(
         st.asr_aktif,
     );
     let n = potongan.len();
-    let key = hash_key(&format!("{text}|{ref_wav}|{takes}"));
+    let key = kunci_cache(&text, &ref_wav, takes, st.asr_aktif, st.asr_accept);
     let cached = st.cache_dir.join(format!("{key}.wav"));
 
     let tipe = if pcm_saja {
@@ -991,6 +1009,14 @@ async fn main() {
     let chunk = env_or("CHUNK", "1") != "0";
     let chunk_takes: u32 = env_or("CHUNK_TAKES", "1").parse().unwrap_or(1);
     let chunk_retry: u32 = env_or("CHUNK_RETRY", "3").parse().unwrap_or(3);
+    // nan/inf ditolak: perbandingan WER dengan nan selalu False, berhenti
+    // awal mati diam-diam. Nilai rusak jatuh ke bawaan yang sama dengan
+    // backend native dan worker.py.
+    let asr_accept: f32 = env_or("ASR_ACCEPT", "0.15")
+        .parse()
+        .ok()
+        .filter(|v: &f32| v.is_finite())
+        .unwrap_or(0.15);
     let chunk_min_words: usize = env_or("CHUNK_MIN_WORDS", "20").parse().unwrap_or(20);
     let loudness: f32 = env_or("LOUDNESS", "-18").parse().unwrap_or(-16.0);
     let peak_db: f32 = env_or("PEAK_DB", "-1.5").parse().unwrap_or(-1.5);
@@ -1092,6 +1118,7 @@ async fn main() {
         chunk_takes,
         chunk_retry,
         asr_aktif,
+        asr_accept,
         chunk_min_words,
         loudness,
         peak_db,
@@ -1179,6 +1206,19 @@ mod tests {
     }
 
     #[test]
+    fn kunci_cache_ikut_konfigurasi_asr() {
+        let tanpa = kunci_cache("halo", "ref.wav", 3, false, 0.15);
+        // Tanpa ASR ambang tidak berpengaruh: kunci sama.
+        assert_eq!(tanpa, kunci_cache("halo", "ref.wav", 3, false, 0.3));
+        // ASR aktif beda dari tanpa ASR, dan beda ambang beda kunci.
+        assert_ne!(tanpa, kunci_cache("halo", "ref.wav", 3, true, 0.15));
+        assert_ne!(
+            kunci_cache("halo", "ref.wav", 3, true, 0.15),
+            kunci_cache("halo", "ref.wav", 3, true, 0.3)
+        );
+    }
+
+    #[test]
     fn cache_key_stabil_dan_pendek() {
         let a = hash_key("halo|ref.wav|3");
         assert_eq!(a, hash_key("halo|ref.wav|3"));
@@ -1205,6 +1245,7 @@ mod tests {
             chunk_takes: 1,
             chunk_retry: 3,
             asr_aktif: false,
+            asr_accept: 0.15,
             chunk_min_words: 20,
             loudness: 0.0,
             peak_db: -1.5,
