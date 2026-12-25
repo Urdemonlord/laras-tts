@@ -14,7 +14,14 @@ set -euo pipefail
 
 IMG="${1:?pakai: scripts/uji-image.sh <referensi-image>}"
 echo "image: $IMG"
-docker pull "$IMG" > /dev/null
+# Image lokal hasil build CI (mis. laras:pr) tidak ada di registry.
+# Pull hanya kalau image belum ada lokal, supaya check uji-pr tidak
+# merah permanen padahal build dan load-nya sukses.
+if docker image inspect "$IMG" > /dev/null 2>&1; then
+  echo "image sudah ada lokal, pull dilewati"
+else
+  docker pull "$IMG" > /dev/null
+fi
 
 echo "--- arsitektur"
 docker image inspect "$IMG" --format '{{.Os}}/{{.Architecture}}'
