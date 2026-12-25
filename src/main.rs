@@ -219,6 +219,9 @@ struct AppState {
     ref_wav: String,
     takes: u32,
     /// Pecah teks per kalimat sebelum sintesis (CHUNK=0 mematikan).
+    /// Hanya backend native (fitur `onnx`): tanpa fitur itu tidak ada
+    /// penyambung wav, jadi teks selalu satu panggilan ke worker dan
+    /// seluruh `CHUNK_*` tidak berpengaruh.
     chunk: bool,
     /// Jumlah take per kalimat saat teks dipecah (CHUNK_TAKES).
     chunk_takes: u32,
@@ -477,18 +480,31 @@ fn hash_key(s: &str) -> String {
     hex::encode(&h.finalize()[..12])
 }
 
-/// Kunci cache hasil sintesis. Konfigurasi ASR ikut dihitung: take yang
-/// dipilih tanpa ASR, atau dengan ambang berhenti awal lain, bukan hasil
-/// yang sama. Tanpa ASR ambangnya tidak berpengaruh, jadi tidak dihitung
-/// supaya cache lama tetap kepakai.
-fn kunci_cache(text: &str, ref_wav: &str, takes: u32, asr_aktif: bool, asr_accept: f32) -> String {
+/// Kunci cache hasil sintesis. Mode potongan ikut dihitung: teks yang
+/// disintesis utuh dan teks yang dipecah per kalimat menghasilkan audio
+/// berbeda, padahal jatah take-nya bisa sama (teks utuh memakai `TAKES`,
+/// potongan dengan ASR naik ke `CHUNK_RETRY`, bawaannya sama-sama 3).
+/// Tanpa mode di kunci, mengganti `CHUNK`/`CHUNK_MIN_WORDS` lalu restart
+/// menyajikan audio jalur lain dari cache. Konfigurasi ASR juga ikut:
+/// take yang dipilih tanpa ASR, atau dengan ambang berhenti awal lain,
+/// bukan hasil yang sama. Tanpa ASR ambangnya tidak berpengaruh, jadi
+/// tidak dihitung.
+fn kunci_cache(
+    text: &str,
+    ref_wav: &str,
+    takes: u32,
+    dipecah: bool,
+    asr_aktif: bool,
+    asr_accept: f32,
+) -> String {
+    let mode = if dipecah { "pecah" } else { "utuh" };
     if asr_aktif {
         hash_key(&format!(
-            "{text}|{ref_wav}|{takes}|asr|{}",
+            "{text}|{ref_wav}|{takes}|{mode}|asr|{}",
             asr_accept.to_bits()
         ))
     } else {
-        hash_key(&format!("{text}|{ref_wav}|{takes}"))
+        hash_key(&format!("{text}|{ref_wav}|{takes}|{mode}"))
     }
 }
 
@@ -663,7 +679,14 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
         st.chunk_retry,
         st.asr_aktif,
     );
-    let key = kunci_cache(&text, &ref_wav, takes, st.asr_aktif, st.asr_accept);
+    let key = kunci_cache(
+        &text,
+        &ref_wav,
+        takes,
+        potongan.len() > 1,
+        st.asr_aktif,
+        st.asr_accept,
+    );
     let cached_path = st.cache_dir.join(format!("{key}.wav"));
 
     if let Ok(bytes) = std::fs::read(&cached_path) {
@@ -865,7 +888,14 @@ async fn tts_stream(
         st.asr_aktif,
     );
     let n = potongan.len();
-    let key = kunci_cache(&text, &ref_wav, takes, st.asr_aktif, st.asr_accept);
+    let key = kunci_cache(
+        &text,
+        &ref_wav,
+        takes,
+        potongan.len() > 1,
+        st.asr_aktif,
+        st.asr_accept,
+    );
     let cached = st.cache_dir.join(format!("{key}.wav"));
 
     let tipe = if pcm_saja {
@@ -1207,14 +1237,36 @@ mod tests {
 
     #[test]
     fn kunci_cache_ikut_konfigurasi_asr() {
-        let tanpa = kunci_cache("halo", "ref.wav", 3, false, 0.15);
+        let tanpa = kunci_cache("halo", "ref.wav", 3, false, false, 0.15);
         // Tanpa ASR ambang tidak berpengaruh: kunci sama.
-        assert_eq!(tanpa, kunci_cache("halo", "ref.wav", 3, false, 0.3));
+        assert_eq!(tanpa, kunci_cache("halo", "ref.wav", 3, false, false, 0.3));
         // ASR aktif beda dari tanpa ASR, dan beda ambang beda kunci.
-        assert_ne!(tanpa, kunci_cache("halo", "ref.wav", 3, true, 0.15));
+        assert_ne!(tanpa, kunci_cache("halo", "ref.wav", 3, false, true, 0.15));
         assert_ne!(
-            kunci_cache("halo", "ref.wav", 3, true, 0.15),
-            kunci_cache("halo", "ref.wav", 3, true, 0.3)
+            kunci_cache("halo", "ref.wav", 3, false, true, 0.15),
+            kunci_cache("halo", "ref.wav", 3, false, true, 0.3)
+        );
+    }
+
+    #[test]
+    fn kunci_cache_beda_mode_walau_takes_sama() {
+        // Jatah take teks utuh (TAKES) dan potongan dengan ASR
+        // (CHUNK_RETRY) bawaannya sama-sama 3: mode yang membedakan
+        // audionya, jadi mode yang harus membedakan kuncinya.
+        assert_ne!(
+            kunci_cache("halo dunia", "ref.wav", 3, false, true, 0.15),
+            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15)
+        );
+        // Tanpa ASR pun jalur utuh dan jalur pecah beda hasil.
+        assert_ne!(
+            kunci_cache("halo dunia", "ref.wav", 1, false, false, 0.15),
+            kunci_cache("halo dunia", "ref.wav", 1, true, false, 0.15)
+        );
+        // Mode yang sama tetap kunci yang sama: /tts dan /tts/stream
+        // harus bertemu di cache yang sama untuk jalur yang sama.
+        assert_eq!(
+            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15),
+            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15)
         );
     }
 

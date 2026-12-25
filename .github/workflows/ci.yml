@@ -93,8 +93,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ruff
-      - run: ruff check worker.py norm_id.py
-      - run: python -c "import ast; [ast.parse(open(f).read()) for f in ('worker.py','norm_id.py')]"
+      - run: ruff check worker.py norm_id.py logika_worker.py test_logika_worker.py
+      - run: python -c "import ast; [ast.parse(open(f).read()) for f in ('worker.py','norm_id.py','logika_worker.py','test_logika_worker.py')]"
+      # Logika murni worker dites tanpa memuat model.
+      - run: python -m unittest test_logika_worker
       # Skrip shell: sintaksnya sah, dan `--cek` benar-benar menolak direktori
       # kosong (kode keluar 1) — bukan diam-diam lolos.
       - name: Skrip shell

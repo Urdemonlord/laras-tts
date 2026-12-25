@@ -12,7 +12,7 @@ test:
 
 lint:
 	cargo clippy --all-targets -- -D warnings
-	ruff check worker.py norm_id.py || true
+	ruff check worker.py norm_id.py logika_worker.py test_logika_worker.py || true
 
 fmt:
 	cargo fmt --all

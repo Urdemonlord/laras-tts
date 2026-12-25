@@ -11,7 +11,6 @@ Referensi otomatis dipotong ke 15 detik — >15 s membuat model berhenti dini.
 """
 import hashlib
 import json
-import math
 import os
 import re
 import sys
@@ -21,6 +20,7 @@ import numpy as np
 import soundfile as sf
 from pocket_tts import TTSModel
 
+from logika_worker import berhenti_awal, env_float
 from norm_id import normalize
 
 CFG = os.environ.get(
@@ -29,20 +29,6 @@ CFG = os.environ.get(
 )
 OUT = os.environ.get("WORKER_OUT", "data/out")
 USE_ASR = os.environ.get("USE_ASR", "1") == "1"
-
-
-def env_float(nama, bawaan):
-    """Baca env float; nilai rusak atau nan/inf jatuh ke bawaan.
-
-    Tanpa penjaga ini ASR_ACCEPT=abc membuat worker crash saat import,
-    dan ASR_ACCEPT=nan mematikan berhenti awal diam-diam karena semua
-    perbandingan WER dengan nan bernilai False.
-    """
-    try:
-        nilai = float(os.environ.get(nama, str(bawaan)))
-    except ValueError:
-        return bawaan
-    return nilai if math.isfinite(nilai) else bawaan
 
 
 # Ambang WER berhenti awal, sama dengan backend native. Negatif = selalu
@@ -142,9 +128,13 @@ def generate(text, ref, takes):
         log(f"  take{k}: wer={w:.2f} dur={len(audio) / SR_OUT:.2f}s")
         if best is None or w < best["wer"]:
             best = {"audio": audio, "wer": w, "asr": hyp, "take": k}
-        # Sudah cukup bagus: take sisa tidak perlu dibuat. Ini yang membuat
-        # retry per kalimat murah, hanya kalimat jelek yang diulang.
-        if ASR_ACCEPT >= 0 and w <= ASR_ACCEPT:
+        # Sudah cukup bagus: take sisa tidak perlu dibuat. Berhenti awal
+        # ini berlaku untuk semua best-of-N di worker, sama dengan
+        # backend native, bukan khusus retry per kalimat: gateway tanpa
+        # fitur onnx selalu mengirim teks utuh dalam satu panggilan, dan
+        # CHUNK_RETRY tidak berpengaruh di jalur ini. Tanpa ASR baris ini
+        # tidak pernah tercapai, karena asr None pulang di take pertama.
+        if berhenti_awal(w, ASR_ACCEPT):
             break
     return best
 
