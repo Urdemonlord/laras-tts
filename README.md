@@ -358,16 +358,17 @@ Waktu respons HTTP (4 vCPU, `takes=3`):
 | `LARAS_LANG` | `id` | profil bahasa (`src/lang/`) |
 | `REF_WAV` | `data/ref/suara.wav` | referensi suara default; WAV/MP3/m4a/ogg, selain WAV dikonversi otomatis |
 | `TAKES` | `3` | jumlah take untuk best-of-N; 5 = lebih bersih, ±21 s per kalimat sulit |
-| `CHUNK` | `1` | pecah teks per kalimat sebelum sintesis; `0` = satu lintasan |
-| `CHUNK_MIN_WORDS` | `20` | teks ≤ sekian kata tidak dipecah (tetap best-of-N + ASR) |
-| `CHUNK_TAKES` | `1` | take per kalimat saat teks dipecah |
+| `CHUNK` | `1` | pecah teks per kalimat sebelum sintesis; `0` = satu lintasan; backend native (onnx) saja |
+| `CHUNK_MIN_WORDS` | `20` | teks ≤ sekian kata tidak dipecah (tetap best-of-N + ASR); backend native saja |
+| `CHUNK_TAKES` | `1` | take per kalimat saat teks dipecah; backend native saja |
+| `CHUNK_RETRY` | `3` | batas take per kalimat kalau WER di atas `ASR_ACCEPT`; hanya dengan ASR aktif, kalimat bagus berhenti di take pertama; backend native saja, tidak berpengaruh di `worker.py` |
 | `LOUDNESS` | `-18` | target loudness LUFS keluaran; `0` = jangan dinormalkan |
 | `PEAK_DB` | `-1.5` | batas puncak dBFS setelah normalisasi |
 | `MODELS_DIR` | `data/onnx` | direktori graf ONNX (backend native) |
 | `ASR_MODEL` | _(kosong)_ | path `ggml-*.bin`; kalau diisi, take dipilih dengan WER ASR |
 | `ASR_CTX` | `0` (penuh 1500) | jendela encoder whisper; 768 ±2,2× lebih cepat |
 | `ASR_THREADS` | `1` | thread whisper; di 4 vCPU 1 thread justru tercepat |
-| `ASR_ACCEPT` | `0.15` | ambang WER untuk berhenti di take pertama; negatif = selalu `TAKES` take |
+| `ASR_ACCEPT` | `0.15` | ambang WER berhenti awal best-of-N, teks utuh maupun per kalimat, di kedua backend; negatif = selalu buat semua take |
 | `USE_ASR` | `1` | `0` = matikan skoring WER di backend `worker.py` |
 | `CACHE_DIR` | `data/cache` | cache WAV |
 | `WORKER_PY` | `python3` | interpreter worker |
@@ -487,7 +488,7 @@ Untuk memeriksa satu berkas: `cargo run --release --bin lufs -- hasil.wav -18 -1
 ```
 klien ──HTTP──> laras (Rust/axum)
                   │ 1. profil bahasa: normalisasi + perbaikan fonem
-                  │ 2. pecah per kalimat (CHUNK), cache sha256(teks|voice|takes)
+                  │ 2. pecah per kalimat (CHUNK), cache sha256(teks|voice|takes|mode|asr)
                   │ 3. serialisasi ke satu backend
                   ▼
                ONNX Runtime di dalam proses (default, fitur `onnx`)
@@ -501,7 +502,10 @@ klien ──HTTP──> laras (Rust/axum)
 Backend Python (`worker.py`) masih ada sebagai jalur cadangan dan alat
 eksperimen — dipakai kalau binary dibangun **tanpa** fitur `onnx`. Di image
 rilis, Python tidak ada sama sekali: satu binary, satu proses, ONNX Runtime
-ter-link statis.
+ter-link statis. Di jalur worker, teks selalu dikirim utuh dalam satu
+panggilan best-of-N: worker memecahnya per kalimat di dalam satu take,
+tapi tidak ada retry per kalimat, jadi seluruh `CHUNK_*` tidak berpengaruh
+di sana. `ASR_ACCEPT` tetap berlaku sebagai berhenti awal best-of-N.
 
 **Kenapa satu worker?** Model 438 MB + state suara; banyak worker di mesin
 kecil bikin OOM. Antrean lebih baik daripada crash. Untuk throughput, jalankan
@@ -524,9 +528,11 @@ beberapa instance di belakang nginx.
 
 ## Kualitas
 
-- **Tes**: 39 unit + HTTP dengan `--features onnx`, 26 tanpa fitur itu. Rute diuji
-  lewat `Service::oneshot` — axum sungguhan, tanpa membuka port, dan memakai
-  susunan layer yang sama dengan `main`.
+- **Tes**: 30 unit + HTTP tanpa fitur `onnx`, plus tes logika worker Python
+  (`test_logika_worker.py`) yang jalan tanpa memuat model; kombinasi
+  `onnx`/`asr` diperiksa CI. Rute diuji lewat `Service::oneshot` — axum
+  sungguhan, tanpa membuka port, dan memakai susunan layer yang sama
+  dengan `main`.
 - **Lint**: `cargo fmt --check` dan `clippy -D warnings` bersih di kedua
   kombinasi fitur; CI mengunci Rust 1.92.0 supaya lint baru tidak mengubah hasil.
 - **CI** (`.github/workflows/ci.yml`): 5 job — build default, ONNX, ASR, Python,

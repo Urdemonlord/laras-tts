@@ -58,6 +58,7 @@ impl Native {
             asr_accept: std::env::var("ASR_ACCEPT")
                 .ok()
                 .and_then(|v| v.parse().ok())
+                .filter(|v: &f32| v.is_finite())
                 .unwrap_or(0.15),
         })
     }

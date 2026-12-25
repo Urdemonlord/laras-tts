@@ -25,7 +25,8 @@ Server HTTP Rust (Axum) di `src/main.rs`, rute:
 - `POST /tts`, `POST /tts/stream`
 
 Mesin: `src/lib.rs`, `src/native.rs`, `src/onnx/`, `src/lang/`,
-`src/level.rs`, `src/asr.rs`. Worker Python lama: `worker.py`.
+`src/level.rs`, `src/asr.rs`. Worker Python lama: `worker.py`,
+logika murninya di `logika_worker.py`, tesnya `test_logika_worker.py`.
 Contoh panggilan: `examples/curl.sh`, `examples/stream.sh`.
 
 Aturan: agent yang mengubah UI wajib memperbarui peta ini di perubahan yang sama.
