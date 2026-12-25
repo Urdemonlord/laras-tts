@@ -361,6 +361,7 @@ Waktu respons HTTP (4 vCPU, `takes=3`):
 | `CHUNK` | `1` | pecah teks per kalimat sebelum sintesis; `0` = satu lintasan |
 | `CHUNK_MIN_WORDS` | `20` | teks ≤ sekian kata tidak dipecah (tetap best-of-N + ASR) |
 | `CHUNK_TAKES` | `1` | take per kalimat saat teks dipecah |
+| `CHUNK_RETRY` | `3` | batas take per kalimat kalau WER di atas `ASR_ACCEPT`; hanya dengan ASR aktif, kalimat bagus berhenti di take pertama |
 | `LOUDNESS` | `-18` | target loudness LUFS keluaran; `0` = jangan dinormalkan |
 | `PEAK_DB` | `-1.5` | batas puncak dBFS setelah normalisasi |
 | `MODELS_DIR` | `data/onnx` | direktori graf ONNX (backend native) |

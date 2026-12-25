@@ -28,6 +28,9 @@ CFG = os.environ.get(
 )
 OUT = os.environ.get("WORKER_OUT", "data/out")
 USE_ASR = os.environ.get("USE_ASR", "1") == "1"
+# Ambang WER berhenti awal, sama dengan backend native. Negatif = selalu
+# buat semua take.
+ASR_ACCEPT = float(os.environ.get("ASR_ACCEPT", "0.15"))
 EOS = float(os.environ.get("EOS", "-3.0"))
 REF_MAX_S = float(os.environ.get("REF_MAX_S", "15"))
 SR_OUT = 24000
@@ -122,6 +125,10 @@ def generate(text, ref, takes):
         log(f"  take{k}: wer={w:.2f} dur={len(audio) / SR_OUT:.2f}s")
         if best is None or w < best["wer"]:
             best = {"audio": audio, "wer": w, "asr": hyp, "take": k}
+        # Sudah cukup bagus: take sisa tidak perlu dibuat. Ini yang membuat
+        # retry per kalimat murah, hanya kalimat jelek yang diulang.
+        if ASR_ACCEPT >= 0 and w <= ASR_ACCEPT:
+            break
     return best
 
 

@@ -182,6 +182,17 @@ impl Backend {
         }
     }
 
+    fn asr_aktif(&self) -> bool {
+        match self {
+            #[cfg(feature = "onnx")]
+            Backend::Native(n) => n.asr_aktif(),
+            #[cfg(not(feature = "onnx"))]
+            Backend::Worker(_) => env_or("USE_ASR", "1") == "1",
+            #[cfg(test)]
+            Backend::Uji => false,
+        }
+    }
+
     fn describe(&self) -> serde_json::Value {
         match self {
             #[cfg(feature = "onnx")]
@@ -211,6 +222,12 @@ struct AppState {
     chunk: bool,
     /// Jumlah take per kalimat saat teks dipecah (CHUNK_TAKES).
     chunk_takes: u32,
+    /// Batas take per kalimat saat WER take pertama di atas ambang
+    /// (CHUNK_RETRY). Hanya berlaku kalau ASR aktif: kalimat yang sudah
+    /// bagus berhenti di take pertama, yang jelek saja yang diulang.
+    chunk_retry: u32,
+    /// Apakah backend menilai take dengan ASR (WER).
+    asr_aktif: bool,
     /// Di bawah jumlah kata ini, teks tidak dipecah (CHUNK_MIN_WORDS).
     chunk_min_words: usize,
     /// Target loudness LUFS; 0 = jangan dinormalkan (LOUDNESS).
@@ -546,6 +563,8 @@ async fn health(State(st): State<Arc<AppState>>) -> Response {
         "takes": st.takes,
         "chunk": st.chunk,
         "chunk_takes": st.chunk_takes,
+        "chunk_retry": st.chunk_retry,
+        "asr_aktif": st.asr_aktif,
         "chunk_min_words": st.chunk_min_words,
         "loudness": st.loudness,
         "peak_db": st.peak_db,
@@ -570,6 +589,31 @@ fn gabung_wav(bagian: &[PathBuf], out: &std::path::Path) -> Result<(), String> {
     wav::write_mono(out, &semua).map_err(|e| format!("tulis gabungan: {e:#}"))
 }
 
+/// Jatah take untuk satu permintaan.
+///
+/// Teks utuh memakai jatah yang diminta. Teks yang dipecah memakai
+/// `CHUNK_TAKES`, tapi kalau ASR aktif jatahnya naik ke `CHUNK_RETRY`:
+/// backend berhenti di take pertama begitu WER di bawah `ASR_ACCEPT`,
+/// jadi take tambahan hanya dibuat untuk kalimat yang jelek. Tanpa ASR
+/// tidak ada yang bisa menilai, jadi jatah tidak dinaikkan.
+fn hitung_takes(
+    n_potongan: usize,
+    diminta: u32,
+    chunk_takes: u32,
+    chunk_retry: u32,
+    asr_aktif: bool,
+) -> u32 {
+    if n_potongan <= 1 {
+        return diminta.clamp(1, 8);
+    }
+    let dasar = chunk_takes.clamp(1, 8);
+    if asr_aktif {
+        dasar.max(chunk_retry.clamp(1, 8))
+    } else {
+        dasar
+    }
+}
+
 async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Response {
     let text = st.lang.prepare(&req.text);
     if text.is_empty() {
@@ -591,14 +635,16 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
     #[cfg(not(feature = "onnx"))]
     let potongan: Vec<String> = Vec::new();
 
-    // Teks yang dipecah memakai jatah take sendiri: seleksi ASR per kalimat
-    // membuat paragraf tiga kalimat jadi ~75 s, dan tiap kalimat pendek sudah
-    // cukup bagus dengan satu take.
-    let takes = if potongan.len() > 1 {
-        st.chunk_takes.clamp(1, 8)
-    } else {
-        takes_diminta
-    };
+    // Teks yang dipecah memakai jatah take sendiri. Seleksi penuh per
+    // kalimat membuat paragraf tiga kalimat jadi ~75 s, jadi take tambahan
+    // hanya untuk kalimat yang WER-nya di atas ambang (lihat hitung_takes).
+    let takes = hitung_takes(
+        potongan.len(),
+        takes_diminta,
+        st.chunk_takes,
+        st.chunk_retry,
+        st.asr_aktif,
+    );
     let key = hash_key(&format!("{text}|{ref_wav}|{takes}"));
     let cached_path = st.cache_dir.join(format!("{key}.wav"));
 
@@ -793,11 +839,13 @@ async fn tts_stream(
     #[cfg(not(feature = "onnx"))]
     let potongan: Vec<String> = vec![text.clone()];
 
-    let takes = if potongan.len() > 1 {
-        st.chunk_takes.clamp(1, 8)
-    } else {
-        takes_diminta
-    };
+    let takes = hitung_takes(
+        potongan.len(),
+        takes_diminta,
+        st.chunk_takes,
+        st.chunk_retry,
+        st.asr_aktif,
+    );
     let n = potongan.len();
     let key = hash_key(&format!("{text}|{ref_wav}|{takes}"));
     let cached = st.cache_dir.join(format!("{key}.wav"));
@@ -942,6 +990,7 @@ async fn main() {
     let takes: u32 = env_or("TAKES", "3").parse().unwrap_or(3);
     let chunk = env_or("CHUNK", "1") != "0";
     let chunk_takes: u32 = env_or("CHUNK_TAKES", "1").parse().unwrap_or(1);
+    let chunk_retry: u32 = env_or("CHUNK_RETRY", "3").parse().unwrap_or(3);
     let chunk_min_words: usize = env_or("CHUNK_MIN_WORDS", "20").parse().unwrap_or(20);
     let loudness: f32 = env_or("LOUDNESS", "-18").parse().unwrap_or(-16.0);
     let peak_db: f32 = env_or("PEAK_DB", "-1.5").parse().unwrap_or(-1.5);
@@ -1035,11 +1084,14 @@ async fn main() {
     let bind = env_or("BIND", "127.0.0.1");
     let penjaga = Penjaga::dari_env(&bind);
 
+    let asr_aktif = backend.asr_aktif();
     let state = Arc::new(AppState {
         backend: Mutex::new(backend),
         cache_dir,
         chunk,
         chunk_takes,
+        chunk_retry,
+        asr_aktif,
         chunk_min_words,
         loudness,
         peak_db,
@@ -1113,6 +1165,20 @@ mod tests {
     }
 
     #[test]
+    fn takes_potongan_naik_hanya_dengan_asr() {
+        // Teks utuh: jatah yang diminta.
+        assert_eq!(hitung_takes(1, 3, 1, 3, true), 3);
+        // Dipecah + ASR: jatah retry, backend berhenti awal kalau bagus.
+        assert_eq!(hitung_takes(4, 3, 1, 3, true), 3);
+        // Dipecah tanpa ASR: tetap CHUNK_TAKES, tidak ada yang menilai.
+        assert_eq!(hitung_takes(4, 3, 1, 3, false), 1);
+        // CHUNK_TAKES lebih besar dari retry tidak diturunkan.
+        assert_eq!(hitung_takes(4, 3, 5, 3, true), 5);
+        // Retry dimatikan lewat CHUNK_RETRY=1.
+        assert_eq!(hitung_takes(4, 3, 1, 1, true), 1);
+    }
+
+    #[test]
     fn cache_key_stabil_dan_pendek() {
         let a = hash_key("halo|ref.wav|3");
         assert_eq!(a, hash_key("halo|ref.wav|3"));
@@ -1137,6 +1203,8 @@ mod tests {
             takes: 1,
             chunk: false,
             chunk_takes: 1,
+            chunk_retry: 3,
+            asr_aktif: false,
             chunk_min_words: 20,
             loudness: 0.0,
             peak_db: -1.5,
