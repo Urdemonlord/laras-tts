@@ -184,10 +184,20 @@ setara. Berkasnya `demo/index.html`, ikut dikompilasi ke dalam binary
 ### `POST /tts`
 
 ```json
-{"text": "Harga saham naik 15 persen menjadi Rp 12.500.", "voice": "/path/lain.wav", "takes": 3}
+{"text": "Harga saham naik 15 persen menjadi Rp 12.500.", "voice": "suara", "takes": 3}
 ```
 
-`voice` dan `takes` opsional (`takes` 1–5, default 3). Respons `audio/wav`
+`voice` dan `takes` opsional (`takes` 1–5, default 3). `voice` hanya nama
+berkas di direktori voice (`VOICE_DIR`, bawaan direktori `REF_WAV`), boleh
+tanpa ekstensi, boleh berisi spasi dan unicode. Path bebas, path absolut,
+dan `..` ditolak `400`.
+
+Semua berkas suara di `VOICE_DIR` bisa dipilih klien. Taruh hanya suara
+yang memang boleh dipakai klien di sana. Karena bawaannya direktori
+`REF_WAV`, suara lain yang tinggal di direktori yang sama ikut bisa
+dipilih. Pasang `VOICE_DIR` sendiri bila `REF_WAV` tinggal di direktori
+campuran. Respons
+`audio/wav`
 24 kHz mono PCM16 dengan header:
 
 | Header | Isi |
@@ -236,7 +246,10 @@ tetap memakai cache `/tts` kalau ada (`x-stream: 0`).
 ### `GET /health`
 
 ```json
-{"ok":true,"engine":"laras","version":"0.2.1","lang":"id","takes":3,"default_voice":"data/ref/suara.wav"}
+{"ok":true,"engine":"laras","version":"0.2.1","lang":"id","takes":3}
+```
+
+Health bebas token dan tidak memuat path filesystem server.
 ```
 
 ### `GET /normalize?text=...`
@@ -349,14 +362,15 @@ Waktu respons HTTP (4 vCPU, `takes=3`):
 |---|---|---|
 | `BIND` | `127.0.0.1` | alamat bind (`0.0.0.0` di Docker) |
 | `PORT` | `8080` | port HTTP |
-| `LARAS_TOKEN` | _(kosong = terbuka)_ | kalau diisi, semua rute kecuali `/health` butuh `Authorization: Bearer <token>` |
-| `RATE_LIMIT` | `0` (mati) | batas permintaan per menit per klien; `0` = tanpa batas |
+| `LARAS_TOKEN` | _(kosong, loopback saja)_ | semua rute kecuali `/` dan `/health` butuh `Authorization: Bearer <token>`; wajib diisi kalau `BIND` bukan loopback, server menolak start tanpanya |
+| `RATE_LIMIT` | `0` di loopback, `30` di bind publik | batas permintaan per menit per klien; di bind non-loopback batas ini wajib menyala, `0` diganti bawaan `30` |
 | `MAX_CONCURRENT` | `1` | slot sintesis paralel; sisanya mengantre |
 | `QUEUE_WAIT` | `120` | detik maksimal menunggu slot sebelum dijawab `429` |
 | `REQUEST_TIMEOUT` | `300` | detik sampai header respons siap; lewat itu `504` |
 | `MAX_BODY_KB` | `64` | batas ukuran body permintaan (`413` kalau lewat) |
 | `LARAS_LANG` | `id` | profil bahasa (`src/lang/`) |
 | `REF_WAV` | `data/ref/suara.wav` | referensi suara default; WAV/MP3/m4a/ogg, selain WAV dikonversi otomatis |
+| `VOICE_DIR` | direktori `REF_WAV` | satu-satunya direktori asal `voice` permintaan; semua berkas suara di dalamnya bisa dipilih klien, jadi isi hanya suara yang boleh dipakai klien. Bila `REF_WAV` tinggal di direktori campuran, pasang `VOICE_DIR` sendiri |
 | `TAKES` | `3` | jumlah take untuk best-of-N; 5 = lebih bersih, ±21 s per kalimat sulit |
 | `CHUNK` | `1` | pecah teks per kalimat sebelum sintesis; `0` = satu lintasan; backend native (onnx) saja |
 | `CHUNK_MIN_WORDS` | `20` | teks ≤ sekian kata tidak dipecah (tetap best-of-N + ASR); backend native saja |
@@ -380,8 +394,10 @@ Waktu respons HTTP (4 vCPU, `takes=3`):
 
 ### Pengaman runtime
 
-Default-nya terbuka dan tanpa batas — itu yang membuat `localhost` enak dipakai.
-Begitu port-nya bisa dijangkau orang lain, set minimal `LARAS_TOKEN`:
+Di loopback default-nya terbuka dan tanpa batas laju, itu yang membuat
+`localhost` enak dipakai. Begitu `BIND` bukan loopback, `LARAS_TOKEN` wajib
+dan batas laju wajib menyala: tanpa token server menolak start. Set token
+sebelum membuka bind:
 
 ```bash
 LARAS_TOKEN=$(openssl rand -hex 24) BIND=0.0.0.0 ./target/release/laras
@@ -389,8 +405,9 @@ curl -H "Authorization: Bearer $LARAS_TOKEN" \
      -d '{"text":"Halo, apa kabar?"}' localhost:8080/tts -o halo.wav
 ```
 
-Server mencetak peringatan di log kalau `BIND` bukan loopback sementara
-`LARAS_TOKEN` kosong.
+Di Docker `BIND` selalu `0.0.0.0` di dalam container, jadi `LARAS_TOKEN`
+wajib diisi di compose atau environment, termasuk saat port hanya
+diterbitkan ke localhost host.
 
 | Jawaban | Artinya |
 |---|---|
@@ -405,10 +422,10 @@ ada di cache dijawab langsung tanpa ikut mengantre.
 
 Dua catatan jujur:
 
-* Pembatas laju memakai hop pertama `X-Forwarded-For` kalau ada (di belakang
-  reverse proxy semua koneksi datang dari `127.0.0.1`), kalau tidak alamat
-  socket. **Kalau port-nya terbuka langsung ke internet, header itu bisa
-  dipalsukan** — pasang di belakang nginx/Caddy yang menimpanya.
+* Pembatas laju memakai entri terakhir `X-Forwarded-For` hanya kalau
+  koneksi socket datang dari loopback, yaitu reverse proxy di mesin yang
+  sama yang menempelkan alamat klien di ujung. Koneksi langsung dari
+  jaringan memakai alamat socket-nya, header titipan diabaikan.
 * `REQUEST_TIMEOUT` mengukur sampai header respons siap. Body `/tts/stream`
   yang mengalir tidak dipotong di tengah, karena memotong aliran WAV lebih
   merugikan daripada menunggu.
