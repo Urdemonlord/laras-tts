@@ -600,8 +600,11 @@ const EKSTENSI_VOICE: [&str; 5] = ["wav", "mp3", "m4a", "ogg", "flac"];
 /// Voice hanya nama berkas di dalam `voice_dir` (boleh tanpa ekstensi),
 /// bukan path: separator, path absolut, dan `..` ditolak, dan berkas
 /// hasil akhir harus benar-benar tinggal di direktori itu sesudah
-/// symlink diurai. Semua kegagalan dijawab sama supaya respons tidak
-/// jadi oracle keberadaan berkas di filesystem server.
+/// symlink diurai. Nama boleh berisi spasi dan unicode, sama seperti
+/// nama berkas di disk; yang menjaga keamanan adalah cek parent
+/// canonical di bawah, bukan daftar karakter. Semua kegagalan dijawab
+/// sama supaya respons tidak jadi oracle keberadaan berkas di
+/// filesystem server.
 fn selesaikan_voice(voice_dir: &std::path::Path, nama: &str) -> Result<PathBuf, String> {
     let tolak = || "voice tidak dikenal".to_string();
     let nama = nama.trim();
@@ -609,10 +612,7 @@ fn selesaikan_voice(voice_dir: &std::path::Path, nama: &str) -> Result<PathBuf, 
         || nama.starts_with('.')
         || nama.contains('/')
         || nama.contains('\\')
-        || nama.contains('\0')
-        || !nama
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        || nama.chars().any(|c| c.is_control())
         || nama.contains("..")
     {
         return Err(tolak());
@@ -1722,11 +1722,17 @@ mod tests {
         let dir = dir_voice_uji("allowlist");
         std::fs::write(dir.join("suara.wav"), b"wav").unwrap();
         std::fs::write(dir.join("lain.mp3"), b"mp3").unwrap();
+        std::fs::write(dir.join("suara saya é.wav"), b"wav").unwrap();
         // Nama polos dan nama berekstensi sama-sama sah.
         assert!(selesaikan_voice(&dir, "suara")
             .unwrap()
             .ends_with("suara.wav"));
         assert!(selesaikan_voice(&dir, "suara.wav").is_ok());
+        // Spasi dan unicode sah, sama seperti nama berkas di disk.
+        assert!(selesaikan_voice(&dir, "suara saya é")
+            .unwrap()
+            .ends_with("suara saya é.wav"));
+        assert!(selesaikan_voice(&dir, "suara saya é.wav").is_ok());
         assert!(selesaikan_voice(&dir, "lain")
             .unwrap()
             .ends_with("lain.mp3"));

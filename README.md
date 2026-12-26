@@ -189,7 +189,14 @@ setara. Berkasnya `demo/index.html`, ikut dikompilasi ke dalam binary
 
 `voice` dan `takes` opsional (`takes` 1–5, default 3). `voice` hanya nama
 berkas di direktori voice (`VOICE_DIR`, bawaan direktori `REF_WAV`), boleh
-tanpa ekstensi. Path bebas, path absolut, dan `..` ditolak `400`. Respons
+tanpa ekstensi, boleh berisi spasi dan unicode. Path bebas, path absolut,
+dan `..` ditolak `400`.
+
+Semua berkas suara di `VOICE_DIR` bisa dipilih klien. Taruh hanya suara
+yang memang boleh dipakai klien di sana. Karena bawaannya direktori
+`REF_WAV`, suara lain yang tinggal di direktori yang sama ikut bisa
+dipilih. Pasang `VOICE_DIR` sendiri bila `REF_WAV` tinggal di direktori
+campuran. Respons
 `audio/wav`
 24 kHz mono PCM16 dengan header:
 
@@ -363,7 +370,7 @@ Waktu respons HTTP (4 vCPU, `takes=3`):
 | `MAX_BODY_KB` | `64` | batas ukuran body permintaan (`413` kalau lewat) |
 | `LARAS_LANG` | `id` | profil bahasa (`src/lang/`) |
 | `REF_WAV` | `data/ref/suara.wav` | referensi suara default; WAV/MP3/m4a/ogg, selain WAV dikonversi otomatis |
-| `VOICE_DIR` | direktori `REF_WAV` | satu-satunya direktori asal `voice` permintaan; isinya nama berkas suara yang boleh dipilih klien |
+| `VOICE_DIR` | direktori `REF_WAV` | satu-satunya direktori asal `voice` permintaan; semua berkas suara di dalamnya bisa dipilih klien, jadi isi hanya suara yang boleh dipakai klien. Bila `REF_WAV` tinggal di direktori campuran, pasang `VOICE_DIR` sendiri |
 | `TAKES` | `3` | jumlah take untuk best-of-N; 5 = lebih bersih, ±21 s per kalimat sulit |
 | `CHUNK` | `1` | pecah teks per kalimat sebelum sintesis; `0` = satu lintasan; backend native (onnx) saja |
 | `CHUNK_MIN_WORDS` | `20` | teks ≤ sekian kata tidak dipecah (tetap best-of-N + ASR); backend native saja |
