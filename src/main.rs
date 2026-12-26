@@ -46,7 +46,8 @@ mod worker {
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
     pub struct Worker {
-        pub child: Child,
+        // Handle proses worker, disimpan selama server hidup.
+        _child: Child,
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
     }
@@ -69,7 +70,7 @@ mod worker {
                 eprintln!("worker siap: {}", hello.trim());
             }
             Self {
-                child,
+                _child: child,
                 stdin,
                 stdout,
             }
@@ -196,16 +197,15 @@ impl Backend {
     fn describe(&self) -> serde_json::Value {
         match self {
             #[cfg(feature = "onnx")]
+            // Health terbuka tanpa token: jangan bocorkan path model,
+            // path voice, atau pid proses ke siapa pun yang bertanya.
             Backend::Native(n) => serde_json::json!({
                 "kind": "onnx-native",
-                "models": n.models().to_string_lossy(),
-                "voice": n.active_voice(),
                 "asr": n.asr_aktif(),
             }),
             #[cfg(not(feature = "onnx"))]
-            Backend::Worker(w) => serde_json::json!({
+            Backend::Worker(_w) => serde_json::json!({
                 "kind": "python-worker",
-                "pid": w.child.id(),
             }),
             #[cfg(test)]
             Backend::Uji => serde_json::json!({ "kind": "uji" }),
@@ -217,6 +217,10 @@ struct AppState {
     backend: Mutex<Backend>,
     cache_dir: PathBuf,
     ref_wav: String,
+    /// Satu-satunya direktori asal voice dari permintaan (VOICE_DIR,
+    /// bawaan: direktori REF_WAV). Voice permintaan hanya nama berkas
+    /// di sini, bukan path bebas.
+    voice_dir: PathBuf,
     takes: u32,
     /// Pecah teks per kalimat sebelum sintesis (CHUNK=0 mematikan).
     /// Hanya backend native (fitur `onnx`): tanpa fitur itu tidak ada
@@ -300,32 +304,68 @@ struct Penjaga {
     batas_body: usize,
 }
 
+/// Batas laju bawaan (permintaan per menit per klien) saat bind terbuka
+/// ke jaringan dan RATE_LIMIT tidak diisi atau diisi 0.
+const LAJU_BAWAAN_PUBLIK: u32 = 30;
+
+/// Bind hanya untuk mesin ini sendiri? Hostname selain localhost dan
+/// alamat yang tidak bisa diurai dianggap terbuka: gagal tertutup.
+fn bind_loopback(bind: &str) -> bool {
+    let host = bind.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
 impl Penjaga {
-    fn dari_env(bind: &str) -> Self {
-        let token = match std::env::var("LARAS_TOKEN") {
-            Ok(t) if !t.trim().is_empty() => Some(t.trim().to_string()),
+    /// Susun penjaga dari nilai yang sudah dibaca. Bind non-loopback
+    /// wajib token dan wajib batas laju: tanpa token server menolak
+    /// start, bukan sekadar memberi peringatan. Bind loopback tetap
+    /// tanpa gesekan untuk dev lokal.
+    fn dari_nilai(
+        bind: &str,
+        token: Option<String>,
+        rate_limit: Option<u32>,
+        batas_waktu: Duration,
+        batas_body: usize,
+    ) -> Result<Self, String> {
+        let lokal = bind_loopback(bind);
+        if !lokal && token.is_none() {
+            return Err(format!(
+                "BIND={bind} bukan loopback tapi LARAS_TOKEN kosong: \
+                 server menolak start. Set LARAS_TOKEN, atau bind ke 127.0.0.1 \
+                 untuk pemakaian lokal saja."
+            ));
+        }
+        let laju = match rate_limit {
+            Some(n) if n > 0 => Some(Arc::new(Laju::baru(n))),
+            // Terbuka ke jaringan: batas laju tidak boleh mati, termasuk
+            // kalau RATE_LIMIT sengaja diisi 0.
+            _ if !lokal => Some(Arc::new(Laju::baru(LAJU_BAWAAN_PUBLIK))),
             _ => None,
         };
-        let laju = match env_angka("RATE_LIMIT", 0u32) {
-            0 => None,
-            n => Some(Arc::new(Laju::baru(n))),
-        };
-        let batas_waktu = Duration::from_secs(env_angka("REQUEST_TIMEOUT", 300u64).max(1));
-        let batas_body = env_angka("MAX_BODY_KB", 64usize).max(1) * 1024;
-
-        let lokal = matches!(bind, "127.0.0.1" | "::1" | "localhost");
-        if token.is_none() && !lokal {
-            eprintln!(
-                "[peringatan] BIND={bind} tanpa LARAS_TOKEN: siapa pun yang bisa \
-                 menjangkau port ini boleh memakai CPU-nya. Set LARAS_TOKEN untuk mengunci."
-            );
-        }
-        Self {
+        Ok(Self {
             token,
             laju,
             batas_waktu,
             batas_body,
-        }
+        })
+    }
+
+    fn dari_env(bind: &str) -> Result<Self, String> {
+        let token = match std::env::var("LARAS_TOKEN") {
+            Ok(t) if !t.trim().is_empty() => Some(t.trim().to_string()),
+            _ => None,
+        };
+        let rate_limit = std::env::var("RATE_LIMIT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok());
+        let batas_waktu = Duration::from_secs(env_angka("REQUEST_TIMEOUT", 300u64).max(1));
+        let batas_body = env_angka("MAX_BODY_KB", 64usize).max(1) * 1024;
+        Self::dari_nilai(bind, token, rate_limit, batas_waktu, batas_body)
     }
 }
 
@@ -342,23 +382,32 @@ fn sama_konstan(a: &str, b: &str) -> bool {
     beda == 0
 }
 
-/// Klien mana yang sedang memanggil: hop pertama `X-Forwarded-For` kalau ada
-/// (di belakang reverse proxy semua koneksi datang dari 127.0.0.1), kalau tidak
-/// alamat socket-nya.
+/// Klien mana yang sedang memanggil, untuk kunci batas laju.
+///
+/// `X-Forwarded-For` hanya dipercaya kalau koneksi socket datang dari
+/// loopback, yaitu reverse proxy di mesin yang sama. Yang dipakai entri
+/// terakhir: proxy tepercaya menempelkan alamat klien yang ia lihat di
+/// ujung, sedangkan entri awal bisa dititipkan penyerang lewat proxy
+/// yang menambahkan (append), bukan menimpa. Koneksi langsung dari
+/// jaringan tidak bisa memalsukan kunci lajunya lewat header ini.
 fn kunci_klien(req: &Request) -> String {
-    if let Some(ip) = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return ip.to_string();
-    }
-    req.extensions()
+    let peer = req
+        .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip().to_string())
+        .map(|c| c.0.ip());
+    if peer.map(|ip| ip.is_loopback()).unwrap_or(false) {
+        if let Some(ip) = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ip.to_string();
+        }
+    }
+    peer.map(|ip| ip.to_string())
         .unwrap_or_else(|| "tak-dikenal".to_string())
 }
 
@@ -543,6 +592,66 @@ struct TtsReq {
     takes: Option<u32>,
 }
 
+/// Ekstensi berkas referensi suara yang diterima sebagai voice.
+const EKSTENSI_VOICE: [&str; 5] = ["wav", "mp3", "m4a", "ogg", "flac"];
+
+/// Selesaikan nama voice dari permintaan menjadi path berkas.
+///
+/// Voice hanya nama berkas di dalam `voice_dir` (boleh tanpa ekstensi),
+/// bukan path: separator, path absolut, dan `..` ditolak, dan berkas
+/// hasil akhir harus benar-benar tinggal di direktori itu sesudah
+/// symlink diurai. Semua kegagalan dijawab sama supaya respons tidak
+/// jadi oracle keberadaan berkas di filesystem server.
+fn selesaikan_voice(voice_dir: &std::path::Path, nama: &str) -> Result<PathBuf, String> {
+    let tolak = || "voice tidak dikenal".to_string();
+    let nama = nama.trim();
+    if nama.is_empty()
+        || nama.starts_with('.')
+        || nama.contains('/')
+        || nama.contains('\\')
+        || nama.contains('\0')
+        || !nama
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        || nama.contains("..")
+    {
+        return Err(tolak());
+    }
+    let dir = voice_dir.canonicalize().map_err(|_| tolak())?;
+    // Dengan ekstensi: nama berkas persis. Tanpa ekstensi: coba tiap
+    // ekstensi yang diterima, urutan tetap.
+    let calon: Vec<PathBuf> = match nama.rsplit_once('.') {
+        Some((_, ext)) if EKSTENSI_VOICE.contains(&ext.to_ascii_lowercase().as_str()) => {
+            vec![dir.join(nama)]
+        }
+        Some(_) => return Err(tolak()),
+        None => EKSTENSI_VOICE
+            .iter()
+            .map(|ext| dir.join(format!("{nama}.{ext}")))
+            .collect(),
+    };
+    for c in calon {
+        if let Ok(nyata) = c.canonicalize() {
+            if nyata.parent() == Some(dir.as_path()) && nyata.is_file() {
+                return Ok(nyata);
+            }
+        }
+    }
+    Err(tolak())
+}
+
+/// Voice untuk satu permintaan: kosong berarti referensi bawaan operator
+/// (REF_WAV, dipercaya karena operator yang memasang), terisi berarti
+/// nama dari allowlist direktori voice.
+fn voice_permintaan(st: &AppState, voice: Option<String>) -> Result<String, String> {
+    match voice {
+        None => Ok(st.ref_wav.clone()),
+        Some(nama) => {
+            selesaikan_voice(&st.voice_dir, &nama).map(|p| p.to_string_lossy().into_owned())
+        }
+    }
+}
+
 async fn normalize_handler(
     State(st): State<Arc<AppState>>,
     axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
@@ -593,7 +702,6 @@ async fn health(State(st): State<Arc<AppState>>) -> Response {
         "version": env!("CARGO_PKG_VERSION"),
         "backend": backend,
         "lang": st.lang.code(),
-        "default_voice": st.ref_wav,
         "takes": st.takes,
         "chunk": st.chunk,
         "chunk_takes": st.chunk_takes,
@@ -602,7 +710,6 @@ async fn health(State(st): State<Arc<AppState>>) -> Response {
         "chunk_min_words": st.chunk_min_words,
         "loudness": st.loudness,
         "peak_db": st.peak_db,
-        "cache_dir": st.cache_dir.to_string_lossy(),
     }))
     .into_response()
 }
@@ -653,7 +760,10 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
     if text.is_empty() {
         return (StatusCode::BAD_REQUEST, "teks kosong").into_response();
     }
-    let ref_wav = req.voice.unwrap_or_else(|| st.ref_wav.clone());
+    let ref_wav = match voice_permintaan(&st, req.voice) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
     let takes_diminta = req.takes.unwrap_or(st.takes).clamp(1, 8);
 
     // Teks pendek tidak dipecah: satu lintasan dengan best-of-N + seleksi ASR
@@ -865,7 +975,10 @@ async fn tts_stream(
     if text.is_empty() {
         return (StatusCode::BAD_REQUEST, "teks kosong").into_response();
     }
-    let ref_wav = req.voice.unwrap_or_else(|| st.ref_wav.clone());
+    let ref_wav = match voice_permintaan(&st, req.voice) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
     let takes_diminta = req.takes.unwrap_or(st.takes).clamp(1, 8);
 
     #[cfg(feature = "onnx")]
@@ -1031,6 +1144,18 @@ async fn main() {
         std::process::exit(2);
     };
 
+    // Penjaga divalidasi sebelum model dimuat atau worker dijalankan:
+    // bind terbuka tanpa token gagal tertutup di sini, bukan sesudah
+    // kerja mahal selesai.
+    let bind = env_or("BIND", "127.0.0.1");
+    let penjaga = match Penjaga::dari_env(&bind) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+
     let port: u16 = env_or("PORT", "8080").parse().unwrap_or(8080);
     let cache_dir = PathBuf::from(env_or("CACHE_DIR", "data/cache"));
     std::fs::create_dir_all(&cache_dir).expect("cache dir");
@@ -1135,11 +1260,6 @@ async fn main() {
         ))
     };
 
-    // Dibaca sebelum server siap supaya peringatan soal BIND/token muncul
-    // di log startup, bukan saat permintaan pertama ditolak.
-    let bind = env_or("BIND", "127.0.0.1");
-    let penjaga = Penjaga::dari_env(&bind);
-
     let asr_aktif = backend.asr_aktif();
     let state = Arc::new(AppState {
         backend: Mutex::new(backend),
@@ -1152,6 +1272,15 @@ async fn main() {
         chunk_min_words,
         loudness,
         peak_db,
+        voice_dir: match std::env::var("VOICE_DIR") {
+            Ok(d) if !d.trim().is_empty() => PathBuf::from(d.trim()),
+            // Bawaan: direktori REF_WAV, tempat operator menaruh suara.
+            _ => std::path::Path::new(&ref_wav)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from(".")),
+        },
         ref_wav,
         takes,
         antrean: Arc::new(Semaphore::new(env_angka("MAX_CONCURRENT", 1usize).max(1))),
@@ -1290,8 +1419,9 @@ mod tests {
     fn state_uji() -> Arc<AppState> {
         Arc::new(AppState {
             backend: Mutex::new(Backend::Uji),
-            cache_dir: std::env::temp_dir().join("laras-uji-cache"),
-            ref_wav: "ref.wav".to_string(),
+            cache_dir: PathBuf::from("/srv/rahasia/cache"),
+            ref_wav: "/srv/rahasia/suara.wav".to_string(),
+            voice_dir: std::env::temp_dir().join("laras-uji-voice"),
             takes: 1,
             chunk: false,
             chunk_takes: 1,
@@ -1343,7 +1473,11 @@ mod tests {
     fn req_get(uri: &str, xff: Option<&str>) -> Request {
         let mut b = Request::builder().uri(uri);
         if let Some(ip) = xff {
-            b = b.header("x-forwarded-for", ip);
+            // XFF hanya dipercaya dari proxy loopback: tes laju memakai
+            // peer loopback seperti nginx di mesin yang sama.
+            b = b
+                .header("x-forwarded-for", ip)
+                .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()));
         }
         b.body(axum::body::Body::empty()).expect("request")
     }
@@ -1355,6 +1489,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("\"ok\":true"), "{body}");
         assert!(body.contains("\"kind\":\"uji\""), "{body}");
+        // Health bebas token: path filesystem tidak boleh bocor.
+        assert!(!body.contains("rahasia"), "{body}");
+        assert!(!body.contains("default_voice"), "{body}");
+        assert!(!body.contains("cache_dir"), "{body}");
     }
 
     #[tokio::test]
@@ -1515,5 +1653,137 @@ mod tests {
         assert!(!sama_konstan("rahasia", "rahasib"));
         assert!(!sama_konstan("rahasia", "rahasiaa"));
         assert!(!sama_konstan("", "rahasia"));
+    }
+
+    #[test]
+    fn bind_publik_tanpa_token_gagal_tertutup() {
+        let buat = |bind: &str, token: Option<&str>, rate: Option<u32>| {
+            Penjaga::dari_nilai(
+                bind,
+                token.map(str::to_string),
+                rate,
+                Duration::from_secs(5),
+                1024,
+            )
+        };
+        // Terbuka ke jaringan tanpa token: menolak, bukan memperingatkan.
+        assert!(buat("0.0.0.0", None, None).is_err());
+        assert!(buat("192.168.1.10", None, Some(10)).is_err());
+        assert!(buat("nama-host-asing", None, None).is_err());
+        // Dengan token boleh, dan batas laju wajib menyala walau
+        // RATE_LIMIT kosong atau sengaja 0.
+        let p = buat("0.0.0.0", Some("rahasia"), None).expect("token ada");
+        assert_eq!(p.laju.expect("laju wajib").batas, LAJU_BAWAAN_PUBLIK);
+        let p = buat("0.0.0.0", Some("rahasia"), Some(0)).expect("token ada");
+        assert_eq!(p.laju.expect("laju wajib").batas, LAJU_BAWAAN_PUBLIK);
+        let p = buat("0.0.0.0", Some("rahasia"), Some(7)).expect("token ada");
+        assert_eq!(p.laju.expect("laju dari env").batas, 7);
+        // Loopback tetap jalan untuk dev lokal tanpa token dan tanpa laju.
+        for bind in ["127.0.0.1", "127.0.0.2", "::1", "localhost"] {
+            let p = buat(bind, None, None).expect("loopback boleh");
+            assert!(p.token.is_none() && p.laju.is_none(), "{bind}");
+        }
+    }
+
+    #[test]
+    fn kunci_klien_xff_tidak_bisa_dipalsukan_langsung() {
+        let buat = |peer: &str, xff: Option<&str>| {
+            let mut b = Request::builder().uri("/normalize");
+            if let Some(x) = xff {
+                b = b.header("x-forwarded-for", x);
+            }
+            b.extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        // Koneksi langsung: XFF titipan diabaikan, kunci alamat socket.
+        assert_eq!(
+            kunci_klien(&buat("203.0.113.9:5555", Some("10.0.0.1"))),
+            "203.0.113.9"
+        );
+        // Di belakang proxy loopback: entri terakhir yang dipakai, entri
+        // titipan penyerang di depan tidak mengganti kunci.
+        assert_eq!(
+            kunci_klien(&buat("127.0.0.1:5555", Some("10.0.0.1, 198.51.100.7"))),
+            "198.51.100.7"
+        );
+        assert_eq!(kunci_klien(&buat("127.0.0.1:5555", None)), "127.0.0.1");
+    }
+
+    fn dir_voice_uji(nama: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("laras-voice-{nama}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir voice uji");
+        dir
+    }
+
+    #[test]
+    fn voice_hanya_nama_di_direktori_voice() {
+        let dir = dir_voice_uji("allowlist");
+        std::fs::write(dir.join("suara.wav"), b"wav").unwrap();
+        std::fs::write(dir.join("lain.mp3"), b"mp3").unwrap();
+        // Nama polos dan nama berekstensi sama-sama sah.
+        assert!(selesaikan_voice(&dir, "suara")
+            .unwrap()
+            .ends_with("suara.wav"));
+        assert!(selesaikan_voice(&dir, "suara.wav").is_ok());
+        assert!(selesaikan_voice(&dir, "lain")
+            .unwrap()
+            .ends_with("lain.mp3"));
+        // Path bebas, traversal, dan ekstensi asing ditolak dengan
+        // jawaban yang sama seperti nama yang tidak ada.
+        for jahat in [
+            "../suara",
+            "..\\suara",
+            "/etc/passwd",
+            "sub/suara.wav",
+            "suara.txt",
+            ".suara",
+            "",
+            "tidak-ada",
+            "suara..wav",
+        ] {
+            assert_eq!(
+                selesaikan_voice(&dir, jahat).unwrap_err(),
+                "voice tidak dikenal",
+                "{jahat}"
+            );
+        }
+        // Symlink di dalam direktori yang menunjuk keluar ikut ditolak.
+        #[cfg(unix)]
+        {
+            let luar = dir_voice_uji("luar");
+            std::fs::write(luar.join("privat.wav"), b"wav").unwrap();
+            std::os::unix::fs::symlink(luar.join("privat.wav"), dir.join("tautan.wav")).unwrap();
+            assert!(selesaikan_voice(&dir, "tautan").is_err());
+            let _ = std::fs::remove_dir_all(&luar);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn voice_path_bebas_ditolak_400_di_kedua_rute() {
+        let app = bangun_router(state_uji(), penjaga_uji(None, None, 5_000));
+        for uri in ["/tts", "/tts/stream"] {
+            let (status, _, body) = minta(
+                app.clone(),
+                req_json(uri, r#"{"text":"halo","voice":"../../etc/passwd"}"#, None),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+            assert!(body.contains("voice tidak dikenal"), "{uri} {body}");
+        }
+        // Nama sah di direktori voice lolos allowlist, lalu gagal di
+        // backend uji seperti permintaan biasa.
+        let dir = std::env::temp_dir().join("laras-uji-voice");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("suara.wav"), b"wav").unwrap();
+        let (status, _, body) = minta(
+            app,
+            req_json("/tts", r#"{"text":"halo","voice":"suara"}"#, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(body.contains("backend uji"), "{body}");
     }
 }
