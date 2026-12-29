@@ -97,6 +97,7 @@ jobs:
       - run: python -c "import ast; [ast.parse(open(f).read()) for f in ('worker.py','norm_id.py','logika_worker.py','test_logika_worker.py')]"
       # Logika murni worker dites tanpa memuat model.
       - run: python -m unittest test_logika_worker
+      - run: python eval/sinkron-skor.py --check
       # Skrip shell: sintaksnya sah, dan `--cek` benar-benar menolak direktori
       # kosong (kode keluar 1) — bukan diam-diam lolos.
       - name: Skrip shell
