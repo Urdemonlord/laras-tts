@@ -714,15 +714,39 @@ async fn health(State(st): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
-/// Sambung beberapa wav jadi satu, dengan jeda pendek antar kalimat.
+
+/// Jeda antar kalimat yang bervariasi seperti manusia, bukan tetap.
+/// Titik memberi jeda lebih panjang dari koma, tanda tanya paling panjang,
+/// dan ada variasi kecil deterministik dari isi kalimat sebelumnya supaya
+/// ritmenya tidak metronom tapi hasil cache tetap sama.
+fn jeda_detik(kalimat_sebelumnya: &str) -> f32 {
+    let s = kalimat_sebelumnya.trim_end();
+    let dasar = if s.ends_with('?') {
+        0.42
+    } else if s.ends_with('.') || s.ends_with('!') {
+        0.32
+    } else if s.ends_with(',') || s.ends_with(';') || s.ends_with(':') {
+        0.18
+    } else {
+        0.25
+    };
+    let mut h: u32 = 2166136261;
+    for b in s.bytes() {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    let variasi = ((h % 100) as f32 / 100.0 - 0.5) * 0.12;
+    (dasar + variasi).clamp(0.12, 0.55)
+}
+
+/// Sambung beberapa wav jadi satu, dengan jeda manusiawi antar kalimat.
 #[cfg(feature = "onnx")]
-fn gabung_wav(bagian: &[PathBuf], out: &std::path::Path) -> Result<(), String> {
+fn gabung_wav(bagian: &[PathBuf], teks: &[String], out: &std::path::Path) -> Result<(), String> {
     use laras::onnx::wav;
-    let jeda = vec![0.0f32; (0.15 * 24_000.0) as usize];
     let mut semua: Vec<f32> = Vec::new();
     for (i, p) in bagian.iter().enumerate() {
         let s = wav::read_mono(p).map_err(|e| format!("baca potongan: {e:#}"))?;
         if i > 0 {
+            let jeda = vec![0.0f32; (jeda_detik(&teks[i - 1]) * 24_000.0) as usize];
             semua.extend_from_slice(&jeda);
         }
         semua.extend_from_slice(&s);
@@ -870,7 +894,7 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
                     }
                 }
             }
-            let hasil = gabung_wav(&bagian, &out);
+            let hasil = gabung_wav(&bagian, &potongan, &out);
             for p in &bagian {
                 let _ = std::fs::remove_file(p);
             }
@@ -1066,7 +1090,6 @@ async fn tts_stream(
             }
         };
 
-        let jeda = vec![0u8; 3600 * 2]; // 0,15 s hening antar kalimat
         for (i, k) in teks.iter().enumerate() {
             let tmp = st2.cache_dir.join(format!("{key2}.s{i}.wav"));
             let hasil = backend.synth(&format!("{key2}-{i}"), k, &ref2, takes, &tmp);
@@ -1111,8 +1134,11 @@ async fn tts_stream(
                 }
             };
             let _ = std::fs::remove_file(&tmp);
-            if i > 0 && !kirim(&tx, jeda.clone()) {
-                return;
+            if i > 0 {
+                let jeda = vec![0u8; (jeda_detik(&teks[i - 1]) * 24_000.0) as usize * 2];
+                if !kirim(&tx, jeda) {
+                    return;
+                }
             }
             if !kirim(&tx, bytes) {
                 return; // klien pergi
