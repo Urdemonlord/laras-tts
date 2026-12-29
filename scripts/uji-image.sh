@@ -46,7 +46,7 @@ docker run --rm --entrypoint sh "$IMG" -c '
 echo "--- jalankan tanpa model: harus gagal saat memuat model, bukan saat link"
 mkdir -p /tmp/kosong
 log="$(mktemp)"
-docker run --rm -e MODELS_DIR=/tmp/kosong -e CACHE_DIR=/tmp/cache "$IMG" > "$log" 2>&1 || true
+docker run --rm -e MODELS_DIR=/tmp/kosong -e CACHE_DIR=/tmp/cache -e BIND=127.0.0.1 -e LARAS_TOKEN=uji "$IMG" > "$log" 2>&1 || true
 tail -5 "$log"
 grep -q "gagal memuat model" "$log"
 ! grep -qE "GLIBC_[0-9.]+ not found|error while loading shared libraries" "$log"
