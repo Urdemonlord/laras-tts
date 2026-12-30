@@ -129,7 +129,10 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
-            temperature: 0.10,
+            // Sapu dengar 30 Des 2026: 0,5 paling hidup tapi WER set sulit
+            // naik 1,53% ke 2,10%. 0,35 disetujui telinga Arya di WER 1,89%,
+            // tukar-menukar yang diterima. 0,10 lama terlalu datar.
+            temperature: 0.35,
             eos_threshold: -4.0,
             seed: 1234,
             eos_extra: 3,

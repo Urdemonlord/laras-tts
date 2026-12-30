@@ -57,3 +57,25 @@ Nama: Afendi jadi Avendi 10 dari 10, Rochmawati jadi Rosmawati 10 kali,
 Balikpapan terpecah 5 kali. Ejaan ulang Affendi tetap Avendi dan
 Rokhmawati jadi Rohmawati, jadi tidak ada entri FONEM yang lolos ukur.
 Nama mean hanya bergerak 5,17 ke 4,83 persen.
+
+## Temperature 0,5 lawan bawaan lama, 30 Des 2026
+
+Sapu dengar Arya memilih temperature Laras 0,5 dari 0,1/0,3/0,5/0,7.
+Skala Laras adalah akar temperature, jadi padanan pocket-tts: lama 0,3,
+baru 0,71. Diukur di Kaggle GPU T4 x2, notebook
+https://www.kaggle.com/code/aryaafendi/notebook51d5b7f534/edit, set sulit
+300 utuh, tanda seru dinormalisasi, skor.py tetap, Whisper large-v3.
+
+- temp 0,3: mean WER 1,53%, median 0, bersih 86,3%
+- temp 0,71: mean WER 2,10%, median 0, bersih 81,0%
+- Selisih +0,57 poin, bersih turun 5,3 poin. Kategori terburuk tetap
+  nama-tempat di dua-duanya, 5,17% ke 5,83%.
+
+Gerbang Fase A "WER tidak memburuk" tidak lolos secara ketat. Keputusan
+tukar-menukar ada di Arya: terima demi suara hidup, turunkan titik, atau
+tetap di bawaan lama.
+
+Temperature Laras 0,35 (padanan pocket-tts 0,59), Kaggle
+https://www.kaggle.com/code/aryaafendi/notebook72ef74efd0/edit:
+mean WER 1,89%, median 0, bersih 81,7%. Di antara lama 1,53%/86,3% dan
+0,5 di 2,10%/81,0%. Sampel dengar 0,35 disetujui Arya 30 Des 2026.
