@@ -714,7 +714,6 @@ async fn health(State(st): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
-
 /// Jeda antar kalimat yang bervariasi seperti manusia, bukan tetap.
 /// Titik memberi jeda lebih panjang dari koma, tanda tanya paling panjang,
 /// dan ada variasi kecil deterministik dari isi kalimat sebelumnya supaya
