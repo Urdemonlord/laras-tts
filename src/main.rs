@@ -238,6 +238,9 @@ struct AppState {
     /// Ambang WER berhenti awal (ASR_ACCEPT). Ikut kunci cache: hasil dari
     /// ambang lain tidak boleh dipakai lagi seolah ambang ini yang jalan.
     asr_accept: f32,
+    /// Temperature sampling efektif (bawaan Params, ditimpa env TEMP).
+    /// Ikut kunci cache: audio temperature lama bukan hasil temperature ini.
+    temperature: f32,
     /// Di bawah jumlah kata ini, teks tidak dipecah (CHUNK_MIN_WORDS).
     chunk_min_words: usize,
     /// Target loudness LUFS; 0 = jangan dinormalkan (LOUDNESS).
@@ -529,6 +532,12 @@ fn hash_key(s: &str) -> String {
     hex::encode(&h.finalize()[..12])
 }
 
+/// Versi rumus jeda antar kalimat (`jeda_detik`). Naikkan tiap rumus
+/// jeda berubah, supaya audio jeda lama tidak disajikan dari cache.
+/// Versi 1: jeda manusiawi bervariasi (sebelumnya tetap 0,15 detik dan
+/// tidak ikut kunci sama sekali).
+const VERSI_JEDA: u32 = 1;
+
 /// Kunci cache hasil sintesis. Mode potongan ikut dihitung: teks yang
 /// disintesis utuh dan teks yang dipecah per kalimat menghasilkan audio
 /// berbeda, padahal jatah take-nya bisa sama (teks utuh memakai `TAKES`,
@@ -537,24 +546,26 @@ fn hash_key(s: &str) -> String {
 /// menyajikan audio jalur lain dari cache. Konfigurasi ASR juga ikut:
 /// take yang dipilih tanpa ASR, atau dengan ambang berhenti awal lain,
 /// bukan hasil yang sama. Tanpa ASR ambangnya tidak berpengaruh, jadi
-/// tidak dihitung.
+/// tidak dihitung. Temperature efektif dan versi jeda juga ikut:
+/// mengganti env TEMP atau rumus jeda lalu restart tidak boleh
+/// menyajikan audio konfigurasi lama dari cache.
 fn kunci_cache(
     text: &str,
     ref_wav: &str,
     takes: u32,
     dipecah: bool,
-    asr_aktif: bool,
-    asr_accept: f32,
+    asr_accept: Option<f32>,
+    temperature: f32,
 ) -> String {
     let mode = if dipecah { "pecah" } else { "utuh" };
-    if asr_aktif {
-        hash_key(&format!(
-            "{text}|{ref_wav}|{takes}|{mode}|asr|{}",
-            asr_accept.to_bits()
-        ))
-    } else {
-        hash_key(&format!("{text}|{ref_wav}|{takes}|{mode}"))
-    }
+    let asr = match asr_accept {
+        Some(ambang) => format!("|asr|{}", ambang.to_bits()),
+        None => String::new(),
+    };
+    hash_key(&format!(
+        "{text}|{ref_wav}|{takes}|{mode}|temp{}|jeda{VERSI_JEDA}{asr}",
+        temperature.to_bits()
+    ))
 }
 
 fn wav_response(bytes: Vec<u8>, cached: bool, s: Option<&Synth>) -> Response {
@@ -817,8 +828,8 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
         &ref_wav,
         takes,
         potongan.len() > 1,
-        st.asr_aktif,
-        st.asr_accept,
+        st.asr_aktif.then_some(st.asr_accept),
+        st.temperature,
     );
     let cached_path = st.cache_dir.join(format!("{key}.wav"));
 
@@ -1029,8 +1040,8 @@ async fn tts_stream(
         &ref_wav,
         takes,
         potongan.len() > 1,
-        st.asr_aktif,
-        st.asr_accept,
+        st.asr_aktif.then_some(st.asr_accept),
+        st.temperature,
     );
     let cached = st.cache_dir.join(format!("{key}.wav"));
 
@@ -1198,6 +1209,15 @@ async fn main() {
         .filter(|v: &f32| v.is_finite())
         .unwrap_or(0.15);
     let chunk_min_words: usize = env_or("CHUNK_MIN_WORDS", "20").parse().unwrap_or(20);
+    // Temperature efektif: env TEMP menimpa bawaan Params (0,35, lihat
+    // src/onnx/mod.rs). Nilai rusak atau nan/inf jatuh ke bawaan, sama
+    // seperti ASR_ACCEPT. Dihitung sekali di sini supaya nilai yang
+    // dipakai backend dan yang masuk kunci cache tidak bisa beda.
+    let temperature: f32 = std::env::var("TEMP")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|v: &f32| v.is_finite())
+        .unwrap_or(0.35);
     let loudness: f32 = env_or("LOUDNESS", "-18").parse().unwrap_or(-16.0);
     let peak_db: f32 = env_or("PEAK_DB", "-1.5").parse().unwrap_or(-1.5);
     // 0 = pakai semua inti yang tersedia.
@@ -1208,11 +1228,7 @@ async fn main() {
         use laras::onnx::Params;
         let models = PathBuf::from(env_or("MODELS_DIR", "data/models"));
         let mut params = Params::default();
-        if let Ok(v) = std::env::var("TEMP") {
-            if let Ok(v) = v.parse() {
-                params.temperature = v;
-            }
-        }
+        params.temperature = temperature;
         if let Ok(v) = std::env::var("EOS") {
             if let Ok(v) = v.parse() {
                 params.eos_threshold = v;
@@ -1294,6 +1310,7 @@ async fn main() {
         chunk_retry,
         asr_aktif,
         asr_accept,
+        temperature,
         chunk_min_words,
         loudness,
         peak_db,
@@ -1391,14 +1408,17 @@ mod tests {
 
     #[test]
     fn kunci_cache_ikut_konfigurasi_asr() {
-        let tanpa = kunci_cache("halo", "ref.wav", 3, false, false, 0.15);
+        let tanpa = kunci_cache("halo", "ref.wav", 3, false, None, 0.35);
         // Tanpa ASR ambang tidak berpengaruh: kunci sama.
-        assert_eq!(tanpa, kunci_cache("halo", "ref.wav", 3, false, false, 0.3));
+        assert_eq!(tanpa, kunci_cache("halo", "ref.wav", 3, false, None, 0.35));
         // ASR aktif beda dari tanpa ASR, dan beda ambang beda kunci.
-        assert_ne!(tanpa, kunci_cache("halo", "ref.wav", 3, false, true, 0.15));
         assert_ne!(
-            kunci_cache("halo", "ref.wav", 3, false, true, 0.15),
-            kunci_cache("halo", "ref.wav", 3, false, true, 0.3)
+            tanpa,
+            kunci_cache("halo", "ref.wav", 3, false, Some(0.15), 0.35)
+        );
+        assert_ne!(
+            kunci_cache("halo", "ref.wav", 3, false, Some(0.15), 0.35),
+            kunci_cache("halo", "ref.wav", 3, false, Some(0.3), 0.35)
         );
     }
 
@@ -1408,20 +1428,32 @@ mod tests {
         // (CHUNK_RETRY) bawaannya sama-sama 3: mode yang membedakan
         // audionya, jadi mode yang harus membedakan kuncinya.
         assert_ne!(
-            kunci_cache("halo dunia", "ref.wav", 3, false, true, 0.15),
-            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15)
+            kunci_cache("halo dunia", "ref.wav", 3, false, Some(0.15), 0.35),
+            kunci_cache("halo dunia", "ref.wav", 3, true, Some(0.15), 0.35)
         );
         // Tanpa ASR pun jalur utuh dan jalur pecah beda hasil.
         assert_ne!(
-            kunci_cache("halo dunia", "ref.wav", 1, false, false, 0.15),
-            kunci_cache("halo dunia", "ref.wav", 1, true, false, 0.15)
+            kunci_cache("halo dunia", "ref.wav", 1, false, None, 0.35),
+            kunci_cache("halo dunia", "ref.wav", 1, true, None, 0.35)
         );
         // Mode yang sama tetap kunci yang sama: /tts dan /tts/stream
         // harus bertemu di cache yang sama untuk jalur yang sama.
         assert_eq!(
-            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15),
-            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15)
+            kunci_cache("halo dunia", "ref.wav", 3, true, Some(0.15), 0.35),
+            kunci_cache("halo dunia", "ref.wav", 3, true, Some(0.15), 0.35)
         );
+    }
+
+    #[test]
+    fn kunci_cache_beda_temperature() {
+        // Mengganti env TEMP tidak boleh menyajikan audio temperature
+        // lama. Versi jeda ikut sebagai konstanta VERSI_JEDA di format
+        // kunci, jadi menaikkan konstanta itu mengganti semua kunci.
+        let dasar = kunci_cache("halo", "ref.wav", 3, true, None, 0.35);
+        assert_ne!(dasar, kunci_cache("halo", "ref.wav", 3, true, None, 0.10));
+        assert_ne!(dasar, kunci_cache("halo", "ref.wav", 3, true, None, 0.5));
+        // Temperature yang sama tetap kunci yang sama.
+        assert_eq!(dasar, kunci_cache("halo", "ref.wav", 3, true, None, 0.35));
     }
 
     #[test]
@@ -1453,6 +1485,7 @@ mod tests {
             chunk_retry: 3,
             asr_aktif: false,
             asr_accept: 0.15,
+            temperature: 0.35,
             chunk_min_words: 20,
             loudness: 0.0,
             peak_db: -1.5,
