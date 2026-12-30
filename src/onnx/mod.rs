@@ -129,9 +129,10 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
-            // 0,5 dipilih Arya dari sapu dengar 30 Des 2026 (0,1/0,3/0,5/0,7,
-            // per kalimat): paling hidup tanpa rusak. 0,10 lama terlalu datar.
-            temperature: 0.5,
+            // Sapu dengar 30 Des 2026: 0,5 paling hidup tapi WER set sulit
+            // naik 1,53% ke 2,10%. 0,35 disetujui telinga Arya di WER 1,89%,
+            // tukar-menukar yang diterima. 0,10 lama terlalu datar.
+            temperature: 0.35,
             eos_threshold: -4.0,
             seed: 1234,
             eos_extra: 3,
