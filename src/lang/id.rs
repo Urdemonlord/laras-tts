@@ -111,6 +111,11 @@ fn re_ribuan() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"^[0-9]{1,3}(\.[0-9]{3})+$").unwrap())
 }
 
+fn re_seru() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"[.!]*![.!]*").unwrap())
+}
+
 fn re_spasi() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r"\s+").unwrap())
@@ -158,7 +163,10 @@ fn angka(tok: &str) -> String {
 /// kategori enumerasi-seru WER mean turun dari 6,25 persen ke 0,58 persen
 /// dan kalimat bersih naik dari 0 ke 92 persen sesudah penggantian ini.
 pub fn normalize(text: &str) -> String {
-    let text = &text.replace('!', ".");
+    // Any run of dots and exclamations containing "!" collapses to one dot:
+    // "Halo!!", "Halo!.", "Halo.!", "Halo!.." all become "Halo.". Dots alone stay.
+    let collapsed = re_seru().replace_all(text, ".");
+    let text = &collapsed;
     let s = re_rp()
         .replace_all(text, |c: &regex::Captures| {
             format!("{} rupiah", angka(&c[1]))
@@ -235,6 +243,13 @@ mod tests {
             normalize("Harga terjangkau! Beli sekarang!"),
             "Harga terjangkau. Beli sekarang."
         );
+        assert_eq!(normalize("Halo!!"), "Halo.");
+        assert_eq!(normalize("Halo!."), "Halo.");
+        assert_eq!(normalize("Halo!!! Dunia!"), "Halo. Dunia.");
+        assert_eq!(normalize("Halo.!"), "Halo.");
+        assert_eq!(normalize("Halo!.."), "Halo.");
+        assert_eq!(normalize("Halo..."), "Halo...");
+        assert_eq!(normalize("Halo. Dunia."), "Halo. Dunia.");
     }
 
     #[test]

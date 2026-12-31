@@ -4,6 +4,9 @@ Whisper writes digits (12.500) while references spell number words
 (dua belas ribu lima ratus). Without this normalization the
 angka-mata-uang category measures formatting, not articulation.
 Both sides are converted to spelled words before token comparison.
+
+Single source: this file. Kaggle notebooks embed a copy because they run
+standalone; sync them with eval/sinkron-skor.py, never edit copies by hand.
 """
 import re
 
@@ -26,18 +29,33 @@ def spell(n):
         return "seribu" + (" " + spell(n - 1000) if n % 1000 else "")
     if n < 1000000:
         return spell(n // 1000) + " ribu" + (" " + spell(n % 1000) if n % 1000 else "")
-    if n < 1000000000:
-        return spell(n // 1000000) + " juta" + \
-            (" " + spell(n % 1000000) if n % 1000000 else "")
+    for scale, name in [(10**15, "kuadriliun"), (10**12, "triliun"),
+                        (10**9, "miliar"), (10**6, "juta")]:
+        if n >= scale:
+            rest = n % scale
+            return spell(n // scale) + " " + name + \
+                (" " + spell(rest) if rest else "")
     return str(n)
+
+
+def spell_decimal(int_part, frac_part):
+    words = spell(int(int_part.replace(".", ""))) + " koma"
+    return words + "".join(" " + UNITS[int(d)] for d in frac_part)
 
 
 def normalize(text):
     text = text.lower()
     # Rp12.500 means dua belas ribu lima ratus rupiah, unit after amount
-    text = re.sub(r"rp\s*(\d{1,3}(?:\.\d{3})+|\d+)",
-                  lambda m: " " + spell(int(m.group(1).replace(".", "")))
+    text = re.sub(r"rp\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d+))?",
+                  lambda m: " " + (spell_decimal(m.group(1), m.group(2))
+                                   if m.group(2) else
+                                   spell(int(m.group(1).replace(".", ""))))
                   + " rupiah ", text)
+    # Decimal comma: 12,5 and 1.250,75 read as koma plus digit by digit
+    text = re.sub(r"(\d{1,3}(?:\.\d{3})+|\d+),(\d+)",
+                  lambda m: " " + spell_decimal(m.group(1), m.group(2)) + " ",
+                  text)
+    text = text.replace("%", " persen ")
     # 12.500 and 1.200.000 thousand separators, then plain digits
     text = re.sub(r"\d{1,3}(?:\.\d{3})+",
                   lambda m: " " + spell(int(m.group().replace(".", ""))) + " ",
@@ -76,6 +94,12 @@ if __name__ == "__main__":
          "980 ribu rupiah", None),
         ("halo dunia", "halo dunia", 0.0),
         ("halo dunia", "halo", 0.5),
+        ("satu miliar rupiah", "1000000000 rupiah", 0.0),
+        ("dua triliun lima ratus miliar rupiah",
+         "2.500.000.000.000 rupiah", 0.0),
+        ("naik dua belas koma lima persen", "naik 12,5 persen", 0.0),
+        ("naik dua belas koma lima persen", "naik 12,5%", 0.0),
+        ("satu koma nol lima", "1,05", 0.0),
     ]
     for ref, hyp, expected in cases:
         got = wer(ref, hyp)
