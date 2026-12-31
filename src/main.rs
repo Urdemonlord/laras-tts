@@ -737,6 +737,27 @@ fn jeda_detik(kalimat_sebelumnya: &str) -> f32 {
     (dasar + variasi).clamp(0.12, 0.55)
 }
 
+
+/// Regangkan tempo: interpolasi linear pada sampel. tempo 0,95 = 5 persen
+/// lebih lambat, resep energik natural pilihan Arya 31 Dec 2026
+/// (temperature 0,40, tempo 0,95, referensi energik).
+fn atur_tempo(sampel: &[f32], tempo: f32) -> Vec<f32> {
+    if (tempo - 1.0).abs() < 0.001 || sampel.is_empty() {
+        return sampel.to_vec();
+    }
+    let n = (sampel.len() as f32 / tempo) as usize;
+    (0..n)
+        .map(|i| {
+            let pos = i as f32 * tempo;
+            let j = pos as usize;
+            let frac = pos - j as f32;
+            let a = sampel[j.min(sampel.len() - 1)];
+            let b = sampel[(j + 1).min(sampel.len() - 1)];
+            a + (b - a) * frac
+        })
+        .collect()
+}
+
 /// Sambung beberapa wav jadi satu, dengan jeda manusiawi antar kalimat.
 #[cfg(feature = "onnx")]
 fn gabung_wav(bagian: &[PathBuf], teks: &[String], out: &std::path::Path) -> Result<(), String> {
@@ -750,7 +771,15 @@ fn gabung_wav(bagian: &[PathBuf], teks: &[String], out: &std::path::Path) -> Res
         }
         semua.extend_from_slice(&s);
     }
-    wav::write_mono(out, &semua).map_err(|e| format!("tulis gabungan: {e:#}"))
+    let tempo: f32 = std::env::var("TEMPO")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if std::env::var("GAYA").as_deref() == Ok("energik") {
+            0.95
+        } else {
+            1.0
+        });
+    wav::write_mono(out, &atur_tempo(&semua, tempo)).map_err(|e| format!("tulis gabungan: {e:#}"))
 }
 
 /// Jatah take untuk satu permintaan.
@@ -1208,6 +1237,9 @@ async fn main() {
         use laras::onnx::Params;
         let models = PathBuf::from(env_or("MODELS_DIR", "data/models"));
         let mut params = Params::default();
+        if std::env::var("GAYA").as_deref() == Ok("energik") {
+            params.temperature = 0.40;
+        }
         if let Ok(v) = std::env::var("TEMP") {
             if let Ok(v) = v.parse() {
                 params.temperature = v;
