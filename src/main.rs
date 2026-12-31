@@ -737,7 +737,6 @@ fn jeda_detik(kalimat_sebelumnya: &str) -> f32 {
     (dasar + variasi).clamp(0.12, 0.55)
 }
 
-
 /// Regangkan tempo: interpolasi linear pada sampel. tempo 0,95 = 5 persen
 /// lebih lambat, resep energik natural pilihan Arya 31 Dec 2026
 /// (temperature 0,40, tempo 0,95, referensi energik).
