@@ -244,6 +244,19 @@ struct AppState {
     loudness: f32,
     /// Batas puncak dBFS setelah normalisasi (PEAK_DB).
     peak_db: f32,
+    /// Nama preset gaya dari env GAYA, kosong kalau tidak diisi. Ikut
+    /// kunci cache apa adanya: energik dan senang angkanya sama, tapi
+    /// referensi yang dipakai operator bisa beda, jadi hasil cache
+    /// tidak boleh tertukar antar preset.
+    gaya: String,
+    /// Temperature efektif: preset GAYA, ditimpa TEMP kalau valid.
+    /// Hanya backend native yang memakainya. Tetap ikut kunci cache
+    /// juga di backend worker.py: akibatnya hanya cache miss ekstra
+    /// saat TEMP/GAYA diganti, tidak pernah audio salah sajian.
+    temperature: f32,
+    /// Tempo efektif: preset GAYA, ditimpa TEMPO kalau di rentang
+    /// 0,5 sampai 2,0 dan finite. Ikut kunci cache.
+    tempo: f32,
     /// Slot sintesis paralel (MAX_CONCURRENT); sisanya menunggu di antrean.
     antrean: Arc<Semaphore>,
     /// Berapa lama boleh menunggu slot sebelum dijawab 429 (QUEUE_WAIT).
@@ -529,6 +542,41 @@ fn hash_key(s: &str) -> String {
     hex::encode(&h.finalize()[..12])
 }
 
+/// Preset gaya: (temperature, tempo). Satu sumber kebenaran untuk
+/// semua preset. Angka emosi adalah titik awal dari uji referensi
+/// INESCO penutur fyat per emosi dengan preset energik 1 Jan 2027:
+/// emosinya terbaca dari referensi, preset hanya mengatur
+/// temperature dan tempo. Tanpa preset yang dikenal, bawaan Params
+/// temperature 0,35 dan tempo 1,0.
+fn preset_gaya(nama: &str) -> Option<(f32, f32)> {
+    match nama {
+        "energik" | "senang" => Some((0.40, 0.95)),
+        "marah" => Some((0.40, 1.0)),
+        "sedih" => Some((0.30, 0.90)),
+        _ => None,
+    }
+}
+
+/// Temperature efektif: TEMP yang finite menimpa preset, nilai rusak
+/// atau tidak finite jatuh ke preset/bawaan.
+fn temperature_efektif(gaya: &str, temp_env: Option<&str>) -> f32 {
+    let bawaan = preset_gaya(gaya).map_or(0.35, |(temp, _)| temp);
+    temp_env
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(bawaan)
+}
+
+/// Tempo efektif: TEMPO menimpa preset hanya kalau finite dan di
+/// rentang 0,5 sampai 2,0. Di luar itu jatuh ke bawaan gaya.
+fn tempo_efektif(gaya: &str, tempo_env: Option<&str>) -> f32 {
+    let bawaan = preset_gaya(gaya).map_or(1.0, |(_, tempo)| tempo);
+    tempo_env
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (0.5..=2.0).contains(v))
+        .unwrap_or(bawaan)
+}
+
 /// Kunci cache hasil sintesis. Mode potongan ikut dihitung: teks yang
 /// disintesis utuh dan teks yang dipecah per kalimat menghasilkan audio
 /// berbeda, padahal jatah take-nya bisa sama (teks utuh memakai `TAKES`,
@@ -537,7 +585,13 @@ fn hash_key(s: &str) -> String {
 /// menyajikan audio jalur lain dari cache. Konfigurasi ASR juga ikut:
 /// take yang dipilih tanpa ASR, atau dengan ambang berhenti awal lain,
 /// bukan hasil yang sama. Tanpa ASR ambangnya tidak berpengaruh, jadi
-/// tidak dihitung.
+/// tidak dihitung. Gaya, temperature efektif, dan tempo efektif
+/// selalu ikut: mengganti preset atau TEMP/TEMPO lalu restart tidak
+/// boleh menyajikan audio konfigurasi lama. Di backend worker.py
+/// temperature tidak diteruskan ke worker, tapi tetap dihitung di
+/// sini supaya satu aturan berlaku di kedua backend; harganya hanya
+/// cache miss ekstra, bukan audio yang salah.
+#[allow(clippy::too_many_arguments)]
 fn kunci_cache(
     text: &str,
     ref_wav: &str,
@@ -545,15 +599,23 @@ fn kunci_cache(
     dipecah: bool,
     asr_aktif: bool,
     asr_accept: f32,
+    gaya: &str,
+    temperature: f32,
+    tempo: f32,
 ) -> String {
     let mode = if dipecah { "pecah" } else { "utuh" };
+    let gaya = format!(
+        "gaya={gaya}|temp={}|tempo={}",
+        temperature.to_bits(),
+        tempo.to_bits()
+    );
     if asr_aktif {
         hash_key(&format!(
-            "{text}|{ref_wav}|{takes}|{mode}|asr|{}",
+            "{text}|{ref_wav}|{takes}|{mode}|{gaya}|asr|{}",
             asr_accept.to_bits()
         ))
     } else {
-        hash_key(&format!("{text}|{ref_wav}|{takes}|{mode}"))
+        hash_key(&format!("{text}|{ref_wav}|{takes}|{mode}|{gaya}"))
     }
 }
 
@@ -710,6 +772,9 @@ async fn health(State(st): State<Arc<AppState>>) -> Response {
         "chunk_min_words": st.chunk_min_words,
         "loudness": st.loudness,
         "peak_db": st.peak_db,
+        "gaya": st.gaya,
+        "temperature": st.temperature,
+        "tempo": st.tempo,
     }))
     .into_response()
 }
@@ -760,7 +825,31 @@ fn atur_tempo(sampel: &[f32], tempo: f32) -> Vec<f32> {
         .collect()
 }
 
+/// Terapkan tempo lalu normalisasi loudness pada sampel satu
+/// potongan. Dipakai jalur /tts (satu kalimat maupun gabungan) dan
+/// tiap potongan /tts/stream, supaya tempo berlaku di semua jalur,
+/// bukan hanya gabungan banyak kalimat. Tempo 1,0 dan loudness 0
+/// mengembalikan sampel apa adanya.
+#[cfg(any(feature = "onnx", test))]
+fn rapikan_sampel(sampel: &[f32], tempo: f32, loudness: f32, peak_db: f32) -> Vec<f32> {
+    let mut x = atur_tempo(sampel, tempo);
+    if loudness != 0.0 {
+        laras::level::normalize(&mut x, 24_000.0, loudness, peak_db);
+    }
+    x
+}
+
+/// Jumlah sampel jeda antar kalimat pada stream. Jeda ikut diskalakan
+/// tempo, sama seperti jeda di dalam gabungan /tts yang ikut
+/// diregangkan atur_tempo: tempo 0,5 jedanya dua kali lebih panjang.
+fn sampel_jeda(kalimat_sebelumnya: &str, tempo: f32) -> usize {
+    (jeda_detik(kalimat_sebelumnya) / tempo * 24_000.0) as usize
+}
+
 /// Sambung beberapa wav jadi satu, dengan jeda manusiawi antar kalimat.
+/// Tempo tidak diterapkan di sini: rapikan_sampel menerapkannya sekali
+/// pada hasil gabungan, jeda antar kalimat ikut teregang, sama seperti
+/// perilaku lama.
 #[cfg(feature = "onnx")]
 fn gabung_wav(bagian: &[PathBuf], teks: &[String], out: &std::path::Path) -> Result<(), String> {
     use laras::onnx::wav;
@@ -773,16 +862,7 @@ fn gabung_wav(bagian: &[PathBuf], teks: &[String], out: &std::path::Path) -> Res
         }
         semua.extend_from_slice(&s);
     }
-    let tempo: f32 = std::env::var("TEMPO")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|t| t.is_finite() && (0.5..=2.0).contains(t))
-        .unwrap_or(if std::env::var("GAYA").as_deref() == Ok("energik") {
-            0.95
-        } else {
-            1.0
-        });
-    wav::write_mono(out, &atur_tempo(&semua, tempo)).map_err(|e| format!("tulis gabungan: {e:#}"))
+    wav::write_mono(out, &semua).map_err(|e| format!("tulis gabungan: {e:#}"))
 }
 
 /// Jatah take untuk satu permintaan.
@@ -851,6 +931,9 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
         potongan.len() > 1,
         st.asr_aktif,
         st.asr_accept,
+        &st.gaya,
+        st.temperature,
+        st.tempo,
     );
     let cached_path = st.cache_dir.join(format!("{key}.wav"));
 
@@ -883,16 +966,16 @@ async fn tts(State(st): State<Arc<AppState>>, Json(req): Json<TtsReq>) -> Respon
         let rapikan = |s: Synth| -> Result<Synth, String> {
             #[cfg(feature = "onnx")]
             {
-                if st2.loudness == 0.0 {
+                // Tempo dan loudness sekali di akhir, untuk teks satu
+                // kalimat maupun gabungan banyak kalimat.
+                if st2.loudness == 0.0 && (st2.tempo - 1.0).abs() < 0.001 {
                     return Ok(s);
                 }
-                let mut x = laras::onnx::wav::read_mono(&out)
-                    .map_err(|e| format!("baca wav untuk normalisasi: {e:#}"))?;
-                let (gain, awal, akhir) =
-                    laras::level::normalize(&mut x, 24_000.0, st2.loudness, st2.peak_db);
+                let x = laras::onnx::wav::read_mono(&out)
+                    .map_err(|e| format!("baca wav untuk dirapikan: {e:#}"))?;
+                let x = rapikan_sampel(&x, st2.tempo, st2.loudness, st2.peak_db);
                 laras::onnx::wav::write_mono(&out, &x)
-                    .map_err(|e| format!("tulis wav ternormalisasi: {e:#}"))?;
-                eprintln!("[level] {awal:.1} LUFS -> puncak {akhir:.1} dBFS (gain {gain:+.1} dB)");
+                    .map_err(|e| format!("tulis wav terrapikan: {e:#}"))?;
             }
             Ok(s)
         };
@@ -1063,6 +1146,9 @@ async fn tts_stream(
         potongan.len() > 1,
         st.asr_aktif,
         st.asr_accept,
+        &st.gaya,
+        st.temperature,
+        st.tempo,
     );
     let cached = st.cache_dir.join(format!("{key}.wav"));
 
@@ -1128,7 +1214,7 @@ async fn tts_stream(
                 Ok(_) => {
                     #[cfg(feature = "onnx")]
                     {
-                        let mut x = match laras::onnx::wav::read_mono(&tmp) {
+                        let x = match laras::onnx::wav::read_mono(&tmp) {
                             Ok(x) => x,
                             Err(e) => {
                                 let _ = std::fs::remove_file(&tmp);
@@ -1138,9 +1224,7 @@ async fn tts_stream(
                                 return;
                             }
                         };
-                        if st2.loudness != 0.0 {
-                            laras::level::normalize(&mut x, 24_000.0, st2.loudness, st2.peak_db);
-                        }
+                        let x = rapikan_sampel(&x, st2.tempo, st2.loudness, st2.peak_db);
                         pcm16(&x)
                     }
                     #[cfg(not(feature = "onnx"))]
@@ -1166,7 +1250,7 @@ async fn tts_stream(
             };
             let _ = std::fs::remove_file(&tmp);
             if i > 0 {
-                let jeda = vec![0u8; (jeda_detik(&teks[i - 1]) * 24_000.0) as usize * 2];
+                let jeda = vec![0u8; sampel_jeda(&teks[i - 1], st2.tempo) * 2];
                 if !kirim(&tx, jeda) {
                     return;
                 }
@@ -1235,19 +1319,23 @@ async fn main() {
     // 0 = pakai semua inti yang tersedia.
     let threads: usize = env_or("THREADS", "0").parse::<usize>().unwrap_or(0);
 
+    // Normalisasi sekali: spasi dan huruf besar tidak boleh diam-diam
+    // jatuh ke bawaan, dan kunci cache ikut nilai ternormalisasi.
+    let gaya = std::env::var("GAYA")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let temperature = temperature_efektif(&gaya, std::env::var("TEMP").ok().as_deref());
+    let tempo = tempo_efektif(&gaya, std::env::var("TEMPO").ok().as_deref());
+
     #[cfg(feature = "onnx")]
     let backend = {
         use laras::onnx::Params;
         let models = PathBuf::from(env_or("MODELS_DIR", "data/models"));
-        let mut params = Params::default();
-        if std::env::var("GAYA").as_deref() == Ok("energik") {
-            params.temperature = 0.40;
-        }
-        if let Ok(v) = std::env::var("TEMP") {
-            if let Ok(v) = v.parse() {
-                params.temperature = v;
-            }
-        }
+        let mut params = Params {
+            temperature,
+            ..Params::default()
+        };
         if let Ok(v) = std::env::var("EOS") {
             if let Ok(v) = v.parse() {
                 params.eos_threshold = v;
@@ -1332,6 +1420,9 @@ async fn main() {
         chunk_min_words,
         loudness,
         peak_db,
+        gaya,
+        temperature,
+        tempo,
         voice_dir: match std::env::var("VOICE_DIR") {
             Ok(d) if !d.trim().is_empty() => PathBuf::from(d.trim()),
             // Bawaan: direktori REF_WAV, tempat operator menaruh suara.
@@ -1426,14 +1517,20 @@ mod tests {
 
     #[test]
     fn kunci_cache_ikut_konfigurasi_asr() {
-        let tanpa = kunci_cache("halo", "ref.wav", 3, false, false, 0.15);
+        let tanpa = kunci_cache("halo", "ref.wav", 3, false, false, 0.15, "", 0.35, 1.0);
         // Tanpa ASR ambang tidak berpengaruh: kunci sama.
-        assert_eq!(tanpa, kunci_cache("halo", "ref.wav", 3, false, false, 0.3));
+        assert_eq!(
+            tanpa,
+            kunci_cache("halo", "ref.wav", 3, false, false, 0.3, "", 0.35, 1.0)
+        );
         // ASR aktif beda dari tanpa ASR, dan beda ambang beda kunci.
-        assert_ne!(tanpa, kunci_cache("halo", "ref.wav", 3, false, true, 0.15));
         assert_ne!(
-            kunci_cache("halo", "ref.wav", 3, false, true, 0.15),
-            kunci_cache("halo", "ref.wav", 3, false, true, 0.3)
+            tanpa,
+            kunci_cache("halo", "ref.wav", 3, false, true, 0.15, "", 0.35, 1.0)
+        );
+        assert_ne!(
+            kunci_cache("halo", "ref.wav", 3, false, true, 0.15, "", 0.35, 1.0),
+            kunci_cache("halo", "ref.wav", 3, false, true, 0.3, "", 0.35, 1.0)
         );
     }
 
@@ -1443,20 +1540,122 @@ mod tests {
         // (CHUNK_RETRY) bawaannya sama-sama 3: mode yang membedakan
         // audionya, jadi mode yang harus membedakan kuncinya.
         assert_ne!(
-            kunci_cache("halo dunia", "ref.wav", 3, false, true, 0.15),
-            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15)
+            kunci_cache("halo dunia", "ref.wav", 3, false, true, 0.15, "", 0.35, 1.0),
+            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15, "", 0.35, 1.0)
         );
         // Tanpa ASR pun jalur utuh dan jalur pecah beda hasil.
         assert_ne!(
-            kunci_cache("halo dunia", "ref.wav", 1, false, false, 0.15),
-            kunci_cache("halo dunia", "ref.wav", 1, true, false, 0.15)
+            kunci_cache(
+                "halo dunia",
+                "ref.wav",
+                1,
+                false,
+                false,
+                0.15,
+                "",
+                0.35,
+                1.0
+            ),
+            kunci_cache("halo dunia", "ref.wav", 1, true, false, 0.15, "", 0.35, 1.0)
         );
         // Mode yang sama tetap kunci yang sama: /tts dan /tts/stream
         // harus bertemu di cache yang sama untuk jalur yang sama.
         assert_eq!(
-            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15),
-            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15)
+            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15, "", 0.35, 1.0),
+            kunci_cache("halo dunia", "ref.wav", 3, true, true, 0.15, "", 0.35, 1.0)
         );
+    }
+
+    #[test]
+    fn preset_gaya_semua_dan_tak_dikenal() {
+        assert_eq!(preset_gaya("energik"), Some((0.40, 0.95)));
+        assert_eq!(preset_gaya("senang"), Some((0.40, 0.95)));
+        assert_eq!(preset_gaya("marah"), Some((0.40, 1.0)));
+        assert_eq!(preset_gaya("sedih"), Some((0.30, 0.90)));
+        assert_eq!(preset_gaya(""), None);
+        assert_eq!(preset_gaya("netral"), None);
+        // Tanpa gaya dan tanpa override: bawaan Params dan tempo 1,0.
+        assert_eq!(temperature_efektif("", None), 0.35);
+        assert_eq!(tempo_efektif("", None), 1.0);
+        assert_eq!(temperature_efektif("takdikenal", None), 0.35);
+        assert_eq!(tempo_efektif("takdikenal", None), 1.0);
+    }
+
+    #[test]
+    fn temp_dan_tempo_menimpa_preset() {
+        assert_eq!(temperature_efektif("sedih", None), 0.30);
+        assert_eq!(temperature_efektif("sedih", Some("0.5")), 0.5);
+        assert_eq!(temperature_efektif("senang", Some("bukan-angka")), 0.40);
+        assert_eq!(temperature_efektif("senang", Some("nan")), 0.40);
+        assert_eq!(tempo_efektif("sedih", None), 0.90);
+        assert_eq!(tempo_efektif("sedih", Some("1.25")), 1.25);
+        assert_eq!(tempo_efektif("marah", Some("0.5")), 0.5);
+        assert_eq!(tempo_efektif("marah", Some("2.0")), 2.0);
+    }
+
+    #[test]
+    fn tempo_rusak_jatuh_ke_bawaan_gaya() {
+        for rusak in ["0.49", "2.01", "0", "-1", "nan", "inf", "-inf", "abc", ""] {
+            assert_eq!(
+                tempo_efektif("senang", Some(rusak)),
+                0.95,
+                "TEMPO={rusak} harus jatuh ke bawaan senang"
+            );
+            assert_eq!(tempo_efektif("", Some(rusak)), 1.0);
+        }
+    }
+
+    #[test]
+    fn kunci_cache_beda_gaya_temp_tempo() {
+        let dasar = kunci_cache(
+            "halo", "ref.wav", 3, false, false, 0.15, "senang", 0.40, 0.95,
+        );
+        // Sama persis: kunci sama, /tts dan /tts/stream bertemu.
+        assert_eq!(
+            dasar,
+            kunci_cache("halo", "ref.wav", 3, false, false, 0.15, "senang", 0.40, 0.95)
+        );
+        // energik angkanya sama dengan senang, gayanya beda: kunci beda.
+        assert_ne!(
+            dasar,
+            kunci_cache("halo", "ref.wav", 3, false, false, 0.15, "energik", 0.40, 0.95)
+        );
+        assert_ne!(
+            dasar,
+            kunci_cache("halo", "ref.wav", 3, false, false, 0.15, "sedih", 0.30, 0.90)
+        );
+        // TEMP menimpa: temperature efektif beda, kunci beda.
+        assert_ne!(
+            dasar,
+            kunci_cache("halo", "ref.wav", 3, false, false, 0.15, "senang", 0.50, 0.95)
+        );
+        // TEMPO menimpa: tempo efektif beda, kunci beda.
+        assert_ne!(
+            dasar,
+            kunci_cache("halo", "ref.wav", 3, false, false, 0.15, "senang", 0.40, 1.25)
+        );
+    }
+
+    #[test]
+    fn rapikan_sampel_tempo_satu_potongan() {
+        let s = vec![0.1f32; 100];
+        // Tempo 1,0 dan loudness mati: apa adanya.
+        assert_eq!(rapikan_sampel(&s, 1.0, 0.0, -1.5), s);
+        // Satu kalimat pun kena tempo: sedih 0,90 memanjangkan,
+        // TEMPO 2,0 memendekkan jadi separuh.
+        assert_eq!(rapikan_sampel(&s, 0.90, 0.0, -1.5).len(), 111);
+        assert_eq!(rapikan_sampel(&s, 0.95, 0.0, -1.5).len(), 105);
+        assert_eq!(rapikan_sampel(&s, 2.0, 0.0, -1.5).len(), 50);
+        assert!(rapikan_sampel(&[], 0.90, 0.0, -1.5).is_empty());
+    }
+
+    #[test]
+    fn jeda_stream_ikut_tempo() {
+        let dasar = sampel_jeda("Halo.", 1.0);
+        assert!(dasar > 0);
+        assert_eq!(sampel_jeda("Halo.", 0.5), dasar * 2);
+        assert!(sampel_jeda("Halo.", 0.90) > dasar);
+        assert!(sampel_jeda("Halo.", 2.0) < dasar);
     }
 
     #[test]
@@ -1491,6 +1690,9 @@ mod tests {
             chunk_min_words: 20,
             loudness: 0.0,
             peak_db: -1.5,
+            gaya: String::new(),
+            temperature: 0.35,
+            tempo: 1.0,
             antrean: Arc::new(Semaphore::new(1)),
             tunggu_antrean: Duration::from_millis(30),
             lang: lang::get("id").expect("profil bahasa id"),
