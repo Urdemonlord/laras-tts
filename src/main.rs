@@ -740,6 +740,9 @@ fn jeda_detik(kalimat_sebelumnya: &str) -> f32 {
 /// Regangkan tempo: interpolasi linear pada sampel. tempo 0,95 = 5 persen
 /// lebih lambat, resep energik natural pilihan Arya 31 Dec 2026
 /// (temperature 0,40, tempo 0,95, referensi energik).
+/// Hanya jalur onnx yang memanggilnya; tanpa gerbang cfg ini, build
+/// default gagal clippy dead_code dan CI rust merah di main.
+#[cfg(any(feature = "onnx", test))]
 fn atur_tempo(sampel: &[f32], tempo: f32) -> Vec<f32> {
     if (tempo - 1.0).abs() < 0.001 || sampel.is_empty() {
         return sampel.to_vec();
@@ -772,7 +775,8 @@ fn gabung_wav(bagian: &[PathBuf], teks: &[String], out: &std::path::Path) -> Res
     }
     let tempo: f32 = std::env::var("TEMPO")
         .ok()
-        .and_then(|v| v.parse().ok())
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|t| t.is_finite() && (0.5..=2.0).contains(t))
         .unwrap_or(if std::env::var("GAYA").as_deref() == Ok("energik") {
             0.95
         } else {
@@ -1701,6 +1705,15 @@ mod tests {
         assert!(ambil_izin(&antrean, Duration::from_millis(20))
             .await
             .is_ok());
+    }
+
+    #[test]
+    fn atur_tempo_memanjangkan_dan_memendekkan() {
+        let s = vec![0.0f32; 100];
+        assert_eq!(atur_tempo(&s, 1.0).len(), 100);
+        assert_eq!(atur_tempo(&s, 0.95).len(), 105);
+        assert_eq!(atur_tempo(&s, 2.0).len(), 50);
+        assert!(atur_tempo(&[], 0.95).is_empty());
     }
 
     #[test]
