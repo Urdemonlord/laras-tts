@@ -1319,7 +1319,12 @@ async fn main() {
     // 0 = pakai semua inti yang tersedia.
     let threads: usize = env_or("THREADS", "0").parse::<usize>().unwrap_or(0);
 
-    let gaya = std::env::var("GAYA").unwrap_or_default();
+    // Normalisasi sekali: spasi dan huruf besar tidak boleh diam-diam
+    // jatuh ke bawaan, dan kunci cache ikut nilai ternormalisasi.
+    let gaya = std::env::var("GAYA")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
     let temperature = temperature_efektif(&gaya, std::env::var("TEMP").ok().as_deref());
     let tempo = tempo_efektif(&gaya, std::env::var("TEMPO").ok().as_deref());
 
@@ -1327,8 +1332,10 @@ async fn main() {
     let backend = {
         use laras::onnx::Params;
         let models = PathBuf::from(env_or("MODELS_DIR", "data/models"));
-        let mut params = Params::default();
-        params.temperature = temperature;
+        let mut params = Params {
+            temperature,
+            ..Params::default()
+        };
         if let Ok(v) = std::env::var("EOS") {
             if let Ok(v) = v.parse() {
                 params.eos_threshold = v;
