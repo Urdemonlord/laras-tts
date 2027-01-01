@@ -7,7 +7,7 @@
 #   docker compose up -d
 services:
   laras:
-    image: ghcr.io/urdemonlord/laras-tts:0.2.1
+    image: ghcr.io/urdemonlord/laras-tts:0.3.0
     ports:
       - "8080:8080"
     volumes:

@@ -543,7 +543,7 @@
           <a class="btn btn-solid" href="#unduh">Unduh untuk Windows</a>
           <a class="btn-link" href="#dengar">Dengar dulu</a>
         </div>
-        <p class="lede">Mesin TTS berbahasa Indonesia yang berjalan di CPU biasa, <b>tanpa GPU, tanpa API, tanpa unggah ke mana pun</b>. Beri satu rekaman pendek, ia meniru warna suaranya dan membacakan teksmu, semuanya di mesinmu sendiri. Server v0.2.1 · Desktop v0.1.0 · satu binary, tanpa Python.</p>
+        <p class="lede">Mesin TTS berbahasa Indonesia yang berjalan di CPU biasa, <b>tanpa GPU, tanpa API, tanpa unggah ke mana pun</b>. Beri satu rekaman pendek, ia meniru warna suaranya dan membacakan teksmu, semuanya di mesinmu sendiri. Server v0.3.0 · Desktop v0.1.1 · satu binary, tanpa Python.</p>
         <img class="hero-art" src="assets/hero-android-ungu.webp" alt="Ilustrasi etsa duotone ungu: wanita android berambut bob pendek dalam profil, dengan sambungan mekanik di rahang, leher, dan tangan robotnya, menatap bola gelombang suara di atas telapak tangannya" />
         <p class="art-cap">Ilustrasi · Wanita android rambut pendek, etsa duotone di atas ungu elektrik</p>
 
@@ -657,7 +657,7 @@
               <div class="reel r2"></div>
             </div>
             <div>
-              <div class="deck-brand">Model 0.2.1</div>
+              <div class="deck-brand">Model 0.3.0</div>
               <div class="counter"><small>Penghitung pita</small><span id="counter">00:00 / 00:00</span></div>
             </div>
           </div>
@@ -863,7 +863,7 @@ cp data/ref/common_voice_id_19961910.mp3 data/ref/suara.mp3
 # jalankan
 docker run --rm -p 127.0.0.1:8080:8080 \
   -v "$PWD/data:/data" \
-  ghcr.io/urdemonlord/laras-tts:0.2.1
+  ghcr.io/urdemonlord/laras-tts:0.3.0
 
 # sintesis
 curl -s -X POST localhost:8080/tts \
