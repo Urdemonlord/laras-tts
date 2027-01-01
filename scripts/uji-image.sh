@@ -2,7 +2,7 @@
 # Smoke test image Laras: dipakai CI terhadap artefak yang benar-benar
 # di-push, bukan build lokal. Bisa juga dipakai manual:
 #
-#   scripts/uji-image.sh ghcr.io/urdemonlord/laras-tts:0.2.1
+#   scripts/uji-image.sh ghcr.io/urdemonlord/laras-tts:0.3.0
 #
 # Yang diperiksa, dan alasannya:
 #   1. dependensi dinamis  — binary ONNX statis menuntut GLIBC_2.38+ dan
