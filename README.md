@@ -246,7 +246,7 @@ tetap memakai cache `/tts` kalau ada (`x-stream: 0`).
 ### `GET /health`
 
 ```json
-{"ok":true,"engine":"laras","version":"0.2.1","lang":"id","takes":3}
+{"ok":true,"engine":"laras","version":"0.3.0","lang":"id","takes":3}
 ```
 
 Health bebas token dan tidak memuat path filesystem server.
