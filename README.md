@@ -376,6 +376,8 @@ Waktu respons HTTP (4 vCPU, `takes=3`):
 | `CHUNK_MIN_WORDS` | `20` | teks ≤ sekian kata tidak dipecah (tetap best-of-N + ASR); backend native saja |
 | `CHUNK_TAKES` | `1` | take per kalimat saat teks dipecah; backend native saja |
 | `CHUNK_RETRY` | `3` | batas take per kalimat kalau WER di atas `ASR_ACCEPT`; hanya dengan ASR aktif, kalimat bagus berhenti di take pertama; backend native saja, tidak berpengaruh di `worker.py` |
+| `GAYA` | _(kosong)_ | preset suara; `energik` = temperature `0.40` dan tempo bawaan `0.95`, nilai lain memakai temperature `0.35` dan tempo `1.0`; `TEMP` menimpa temperature preset; backend native (onnx) saja |
+| `TEMPO` | bawaan `GAYA` | faktor tempo gabungan antar kalimat, `0.5` sampai `2.0` (di bawah `1.0` lebih lambat); nilai di luar rentang, bukan angka, atau tidak finite diabaikan dan jatuh ke bawaan gaya (`0.95` untuk `energik`, `1.0` selain itu); backend native (onnx) saja |
 | `LOUDNESS` | `-18` | target loudness LUFS keluaran; `0` = jangan dinormalkan |
 | `PEAK_DB` | `-1.5` | batas puncak dBFS setelah normalisasi |
 | `MODELS_DIR` | `data/onnx` | direktori graf ONNX (backend native) |
