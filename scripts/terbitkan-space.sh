@@ -14,16 +14,16 @@ set -euo pipefail
 
 NAMA="laras-tts"
 USER_HF="${HF_USER:-}"
-TAG="0.3.0"
+TAG="0.3.1"
 TUNGGU=1200 # detik menunggu build pertama
 
 pakai() {
   cat <<'TXT'
-pakai: scripts/terbitkan-space.sh --user <akun-hf> [--nama laras-tts] [--tag 0.3.0]
+pakai: scripts/terbitkan-space.sh --user <akun-hf> [--nama laras-tts] [--tag 0.3.1]
 
   --user   akun Hugging Face yang punya Space (wajib, atau set HF_USER)
   --nama   nama Space, default "laras-tts"
-  --tag    tag rilis Laras yang dipakai sebagai basis image, default 0.3.0
+  --tag    tag rilis Laras yang dipakai sebagai basis image, default 0.3.1
 
 Butuh token HF ber-izin tulis: `hf auth login` lebih dulu, atau set HF_TOKEN.
 Tidak butuh paket Python — hanya curl, git, dan jq.
@@ -109,7 +109,7 @@ KODE="$(curl -s -o /dev/null -w '%{http_code}' \
   "https://ghcr.io/v2/urdemonlord/laras-tts/manifests/$TAG_IMAGE")"
 if [ "$KODE" != "200" ]; then
   echo "galat: image tag $TAG_IMAGE tidak ada di ghcr (HTTP $KODE)." >&2
-  echo "  pilih tag yang terbit dengan --tag, mis. --tag 0.3.0" >&2
+  echo "  pilih tag yang terbit dengan --tag, mis. --tag 0.3.1" >&2
   exit 1
 fi
 

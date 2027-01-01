@@ -138,7 +138,7 @@ Image publik, dibangun di CI (bukan di mesin-mesinmu):
 ```bash
 docker run --rm -p 8080:8080 \
   -v "$PWD/data:/data" \
-  ghcr.io/urdemonlord/laras-tts:0.3.0
+  ghcr.io/urdemonlord/laras-tts:0.3.1
 ```
 
 Image hanya berisi satu binary native (ONNX Runtime ter-link statis, tanpa

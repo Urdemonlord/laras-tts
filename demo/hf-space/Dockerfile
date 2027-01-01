@@ -6,11 +6,11 @@
 #
 # Skrip unduh dipin ke tag rilis, jadi manifest sha256-nya ikut — model yang
 # masuk ke image bisa diverifikasi, bukan "curl lalu percaya".
-FROM ghcr.io/urdemonlord/laras-tts:0.3.0
+FROM ghcr.io/urdemonlord/laras-tts:0.3.1
 
 USER root
 
-ARG LARAS_TAG=v0.3.0
+ARG LARAS_TAG=v0.3.1
 RUN curl -fsSL \
       "https://raw.githubusercontent.com/Urdemonlord/laras-tts/${LARAS_TAG}/scripts/unduh-model.sh" \
       -o /tmp/unduh.sh \
