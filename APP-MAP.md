@@ -4,7 +4,7 @@ Tanggal: 19 Desember 2026
 Path checkout: `~/workspace/laras-sandbox`
 
 Catatan: ini repo Laras TTS asli, remote `Urdemonlord/laras-tts`,
-`Cargo.toml` paket `laras` 0.3.0, engine TTS Bahasa Indonesia CPU-first
+`Cargo.toml` paket `laras` 0.3.1, engine TTS Bahasa Indonesia CPU-first
 self-hosted. Server VPS mati atas perintah Arya, peta ini hanya source lokal.
 
 | Layar/Route | Seksi/tombol utama | File pemilik |
