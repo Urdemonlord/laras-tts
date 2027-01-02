@@ -946,7 +946,7 @@ REF_WAV=data/ref/suara.mp3 \
       <footer>
         <p class="giant" aria-hidden="true">LARAS</p>
         <div class="colophon">
-          <span>Mesin suara Bahasa Indonesia<br />© 2026, Meow Labs</span>
+          <span>Mesin suara Bahasa Indonesia<br />© <span data-year>2027</span>, Meow Labs</span>
           <span class="badges3" aria-hidden="true">
             <span><svg viewBox="0 0 24 24"><path d="M3 12h3l2-7 3 14 3-10 2 3h5"/></svg></span>
             <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M7 12h10M12 7v10"/></svg></span>
@@ -959,6 +959,9 @@ REF_WAV=data/ref/suara.mp3 \
 
     <script>
       (function () {
+        document.querySelectorAll('[data-year]').forEach(function (el) {
+          el.textContent = new Date().getFullYear();
+        });
         var deck = document.getElementById('deck');
         var counter = document.getElementById('counter');
         var vuTrack = document.getElementById('vuTrack');
